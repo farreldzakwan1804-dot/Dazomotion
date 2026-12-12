@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#17181c">
+  <title>Editor Animasi</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="app">
+    <header id="topbar">
+      <strong id="project-name"></strong>
+    </header>
+    <aside id="layers-panel" class="panel">
+      <button class="sheet-handle" aria-label="Tutup panel"></button>
+      <h2>Layer</h2>
+      <div id="layers-body" class="panel-body"></div>
+    </aside>
+    <main id="stage">
+      <canvas id="canvas"></canvas>
+    </main>
+    <aside id="props-panel" class="panel">
+      <button class="sheet-handle" aria-label="Tutup panel"></button>
+      <h2>Properti</h2>
+      <div id="props-body" class="panel-body"></div>
+    </aside>
+    <section id="timeline">
+      <h2>Timeline</h2>
+      <div id="timeline-body" class="panel-body"></div>
+    </section>
+    <nav id="toolbar">
+      <button data-sheet="layers-panel" aria-expanded="false">Layer</button>
+      <button data-sheet="props-panel" aria-expanded="false">Properti</button>
+    </nav>
+  </div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
