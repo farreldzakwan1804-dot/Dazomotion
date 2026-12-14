@@ -7,7 +7,7 @@
   --accent: #4f8cff;
   --topbar-h: 44px;
   --toolbar-h: 56px;
-  --timeline-h: 180px;
+  --timeline-h: 200px;
   --layers-w: 220px;
   --props-w: 240px;
   --sheet-h: 55dvh;
@@ -60,9 +60,6 @@ button {
 
 #canvas {
   position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
   box-shadow: 0 0 0 1px var(--line);
 }
 
@@ -88,8 +85,6 @@ h2 {
 
 .empty { color: var(--muted); }
 
-dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; }
-dt { color: var(--muted); }
 
 #timeline { grid-area: timeline; border-top: 1px solid var(--line); }
 
@@ -173,5 +168,326 @@ dt { color: var(--muted); }
 
 /* Layar pendek (HP landscape) */
 @media (max-height: 500px) {
-  :root { --timeline-h: 96px; }
+  :root { --timeline-h: 132px; }
 }
+
+/* Fase 2 */
+#topbar { justify-content: space-between; gap: 8px; }
+
+#preview-scale {
+  min-height: 40px;
+  padding: 0 8px;
+  font: inherit;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+#stage { touch-action: none; user-select: none; }
+#overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+#add-buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 0 12px 8px;
+}
+
+#add-buttons button, .danger {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.layer-list { list-style: none; }
+.layer-row { display: flex; border-radius: 8px; border: 1px solid transparent; }
+.layer-row.selected { background: #4f8cff33; }
+.layer-row.dragging { border-color: var(--accent); }
+.grip { touch-action: none; cursor: grab; }
+
+.layer-name {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.field {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.field input, .field textarea {
+  width: 55%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 8px;
+  font: 16px system-ui, sans-serif;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.danger { width: 100%; color: #ff6b6b; }
+
+/* Fase 3 */
+.field select, .field output { width: 55%; }
+
+.field select {
+  min-height: 44px;
+  padding: 0 8px;
+  font: 16px system-ui, sans-serif;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.prop-row { display: flex; align-items: flex-start; gap: 4px; }
+.prop-row .field { flex: 1; min-width: 0; }
+.key-button { flex: none; color: var(--muted); }
+.key-button.animated { color: var(--accent); }
+
+#timeline { isolation: isolate; }
+#timeline h2 { display: none; }
+#timeline-body { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+
+.tl-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tl-play { color: var(--accent); }
+.tl-time { flex: 1; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tl-key { padding: 0 8px; }
+.tl-key:disabled { opacity: .4; cursor: default; }
+
+.tl-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+
+.tl-content {
+  --label-w: 88px;
+  --row-h: 44px;
+  position: relative;
+  min-height: 100%;
+  touch-action: pan-y;
+  user-select: none;
+  cursor: ew-resize;
+}
+
+.tl-row { display: flex; height: var(--row-h); }
+.tl-row.selected { background: #4f8cff22; }
+
+.tl-ruler {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 24px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.tl-name {
+  flex: none;
+  width: var(--label-w);
+  min-width: 0;
+  min-height: 0;
+  padding: 0 8px;
+  font-size: 12px;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tl-lane { flex: 1; position: relative; margin: 0 22px; }
+
+.tl-tick {
+  position: absolute;
+  transform: translateX(-50%);
+  font-size: 11px;
+  line-height: 24px;
+  color: var(--muted);
+}
+
+.tl-diamond {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  min-height: 0;
+  transform: translateX(-50%);
+}
+
+.tl-diamond::before {
+  content: "";
+  display: block;
+  width: 10px;
+  height: 10px;
+  margin: 0 auto;
+  background: var(--accent);
+  transform: rotate(45deg);
+}
+
+.tl-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--label-w) + 22px + (100% - var(--label-w) - 44px) * var(--progress));
+  width: 2px;
+  margin-left: -1px;
+  background: #ff6b6b;
+  z-index: 2;
+  pointer-events: none;
+}
+
+@media (min-width: 768px) {
+  .tl-content { --label-w: 160px; --row-h: 32px; }
+}
+
+/* Fase 4 */
+.ease-editor {
+  margin-bottom: 8px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.ease-editor summary { min-height: 44px; line-height: 44px; cursor: pointer; }
+.ease-editor p { padding-bottom: 8px; }
+.ease-presets { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.ease-presets button { border: 1px solid var(--line); border-radius: 8px; }
+.ease-presets button.active { border-color: var(--accent); color: var(--accent); }
+
+.ease-graph {
+  display: block;
+  width: 100%;
+  max-width: 220px;
+  margin: 8px auto;
+  touch-action: none;
+}
+
+.ease-graph rect { fill: var(--bg); stroke: var(--line); }
+.ease-graph line { stroke: var(--muted); stroke-width: 1.5; }
+.ease-graph path { fill: none; stroke: var(--accent); stroke-width: 3; }
+.ease-graph circle { fill: #fff; stroke: var(--accent); stroke-width: 3; cursor: grab; }
+
+/* Fase 5 */
+#topbar { gap: 4px; }
+
+#project-name {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+#undo, #redo { font-size: 20px; }
+#undo:disabled, #redo:disabled { opacity: .35; cursor: default; }
+
+#projects-dialog {
+  margin: auto;
+  width: min(420px, calc(100% - 24px));
+  max-height: 80dvh;
+  padding: 8px 12px 12px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+#projects-dialog::backdrop { background: #000a; }
+#projects-dialog header { display: flex; align-items: center; justify-content: space-between; }
+#projects-dialog h2 { padding: 0; }
+
+.dialog-actions { display: flex; gap: 6px; margin-bottom: 8px; }
+.dialog-actions button { flex: 1; border: 1px solid var(--line); border-radius: 8px; }
+
+#project-list { list-style: none; }
+.project-row { display: flex; border: 1px solid transparent; border-radius: 8px; }
+.project-row.active { border-color: var(--accent); }
+
+.project-open {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.project-open span, .project-open small { display: block; }
+.project-open small { color: var(--muted); }
+
+/* Fase 5b */
+#add-buttons [data-add="pen"] { grid-column: span 2; }
+
+#pen-bar {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  right: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+#pen-bar[hidden] { display: none; }
+
+#pen-bar button {
+  padding: 0 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  pointer-events: auto;
+}
+
+#pen-bar button:disabled { opacity: .4; cursor: default; }
+#pen-bar button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#pen-bar [data-pen="done"] { color: var(--accent); }
+
+.field input[type="checkbox"] { width: 24px; accent-color: var(--accent); }
+
+.wide-button {
+  width: 100%;
+  margin-bottom: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+/* Fase 5c */
+#save-status { font-size: 12px; color: var(--muted); white-space: nowrap; }
+#save-status[data-status="error"] { color: #ff6b6b; }
+@media (max-width: 767px) { #save-status { display: none; } #save-status[data-status="error"] { display: inline; } }
+
+/* Fase 6a */
+.form-heading { margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
+.field input[type="range"] { min-height: 44px; }
+
+/* Fase 6b */
+.tl-clip {
+  position: absolute; top: 3px; bottom: 3px;
+  border: 1px solid var(--accent); border-radius: 4px;
+  background: #4f8cff33; overflow: hidden; pointer-events: none;
+}
+.tl-clip.muted { opacity: .4; }
+.tl-wave { display: block; width: 100%; height: 100%; }
+
+/* Fase 6c */
+#zoom-reset { min-width: 56px; font-size: 13px; }
+.tl-diamond { touch-action: none; }
+
+/* Fase 6f */
+.field-note { display: flex; align-items: center; min-height: 44px; font-size: 13px; color: var(--muted); }
+#pen-bar button.animated { color: var(--accent); }

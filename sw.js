@@ -1,8 +1,9 @@
 const CACHE_PREFIX = 'editor-animasi-';
-const CACHE_NAME = CACHE_PREFIX + 'v1';
+const CACHE_NAME = CACHE_PREFIX + 'v14';
 const ASSETS = [
   './', 'index.html', 'manifest.json', 'css/style.css',
-  'js/main.js', 'js/state.js', 'js/renderer.js', 'js/ui.js',
+  'js/main.js', 'js/state.js', 'js/renderer.js', 'js/interaction.js', 'js/ui.js',
+  'js/timeline.js', 'js/easing.js', 'js/history.js', 'js/effects.js', 'js/audio.js', 'js/storage.js',
   'icons/icon-192.png', 'icons/icon-512.png'
 ];
 

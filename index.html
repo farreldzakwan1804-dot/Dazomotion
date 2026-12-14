@@ -13,15 +13,48 @@
 <body>
   <div id="app">
     <header id="topbar">
-      <strong id="project-name"></strong>
+      <button id="project-name" title="Daftar proyek"></button>
+      <button id="undo" title="Urungkan (Ctrl+Z)" aria-label="Urungkan">↶</button>
+      <button id="redo" title="Ulangi (Ctrl+Y)" aria-label="Ulangi">↷</button>
+      <span id="save-status" role="status" aria-live="polite"></span>
+      <button id="zoom-reset" title="Zoom kanvas (klik untuk pas layar)" aria-label="Reset zoom">100%</button>
+      <select id="preview-scale" aria-label="Skala pratinjau" title="Skala pratinjau">
+        <option value="1">100%</option>
+        <option value="0.5">50%</option>
+        <option value="0.25">25%</option>
+      </select>
     </header>
     <aside id="layers-panel" class="panel">
       <button class="sheet-handle" aria-label="Tutup panel"></button>
       <h2>Layer</h2>
+      <div id="add-buttons">
+        <button data-add="rect">+ Kotak</button>
+        <button data-add="ellipse">+ Lingkaran</button>
+        <button data-add="text">+ Teks</button>
+        <button data-add="image">+ Gambar</button>
+        <button data-add="audio">+ Audio</button>
+        <button data-add="svg">+ SVG</button>
+        <button data-add="pen">✒ Pen tool</button>
+      </div>
+      <input id="image-input" type="file" accept="image/*" hidden>
+      <input id="audio-input" type="file" accept="audio/*" hidden>
+      <input id="svg-input" type="file" accept=".svg,image/svg+xml" hidden>
       <div id="layers-body" class="panel-body"></div>
     </aside>
     <main id="stage">
       <canvas id="canvas"></canvas>
+      <canvas id="overlay"></canvas>
+      <div id="pen-bar" hidden>
+        <button data-pen="done">✓ Selesai</button>
+        <button data-pen="close">Tutup</button>
+        <button data-pen="smooth">Halus</button>
+        <button data-pen="corner">Sudut</button>
+        <button data-pen="split">Pisah gagang</button>
+        <button data-pen="delete">Hapus titik</button>
+        <button data-pen="reverse">Balik arah</button>
+        <button data-pen="snap" aria-pressed="false">45°</button>
+        <button data-pen="keyframe" title="Keyframe bentuk path">◇ Key</button>
+      </div>
     </main>
     <aside id="props-panel" class="panel">
       <button class="sheet-handle" aria-label="Tutup panel"></button>
@@ -37,6 +70,19 @@
       <button data-sheet="props-panel" aria-expanded="false">Properti</button>
     </nav>
   </div>
+  <dialog id="projects-dialog" aria-label="Daftar proyek">
+    <header>
+      <h2>Proyek</h2>
+      <button id="close-projects" aria-label="Tutup">✕</button>
+    </header>
+    <div class="dialog-actions">
+      <button id="new-project">+ Baru</button>
+      <button id="import-project">Impor .json</button>
+      <button id="export-project">Ekspor .json</button>
+    </div>
+    <input id="project-input" type="file" accept=".json,application/json" hidden>
+    <ul id="project-list"></ul>
+  </dialog>
   <script type="module" src="js/main.js"></script>
 </body>
 </html>
