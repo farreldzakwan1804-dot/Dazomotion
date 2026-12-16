@@ -1,6 +1,7 @@
 import {
   subscribe, getProject, getSelectedLayer, getPreviewScale, getProps,
-  getTool, getPointIndex, isPath, pathSegments, pathBounds, bezierPoint, getViewport, getPath
+  getTool, getPointIndex, isPath, pathSegments, pathBounds, bezierPoint, getViewport, getPath, getWorldProps, getChildren, getTime, isPlaying,
+  getSpan, isActive, isLive
 } from './state.js';
 import { filterOf } from './effects.js';
 
@@ -8,6 +9,7 @@ const MARGIN = 12;
 const ROTATE_HANDLE_DISTANCE = 36;
 const LINE_HEIGHT = 1.2;
 const images = new Map();
+const videos = new Map();
 const measureContext = document.createElement('canvas').getContext('2d');
 let view = { x: 0, y: 0, fit: 1 };
 let requestDraw = () => {};
@@ -34,8 +36,30 @@ export function setHover(point) {
   requestDraw();
 }
 
+// Kotak pembatas grup = gabungan kotak anak, dalam koordinat lokal grup.
+function groupBox(group) {
+  const xs = [];
+  const ys = [];
+  for (const child of getChildren(group.id)) {
+    if (!child.visible || child.type === 'audio' || !isActive(child)) continue;
+    const box = getLayerBox(child);
+    const { x, y, scaleX, scaleY, rotation } = getProps(child);
+    const angle = rotation * Math.PI / 180;
+    for (const [dirX, dirY] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const localX = (box.x + dirX * box.width / 2) * scaleX;
+      const localY = (box.y + dirY * box.height / 2) * scaleY;
+      xs.push(x + localX * Math.cos(angle) - localY * Math.sin(angle));
+      ys.push(y + localX * Math.sin(angle) + localY * Math.cos(angle));
+    }
+  }
+  if (!xs.length) return { x: 0, y: 0, width: 0, height: 0 };
+  const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  return { x: (left + right) / 2, y: (top + bottom) / 2, width: right - left, height: bottom - top };
+}
+
 // Kotak pembatas dalam koordinat lokal layer; x, y = pusatnya.
 export function getLayerBox(layer) {
+  if (layer.type === 'group') return groupBox(layer);
   const { content } = layer;
   if (isPath(layer)) return pathBounds(getPath(layer));
   if (layer.type !== 'text') return { x: 0, y: 0, width: content.width, height: content.height };
@@ -50,7 +74,7 @@ export function getLayerBox(layer) {
 }
 
 export function localToStage(layer, localX, localY) {
-  const { x, y, scaleX, scaleY, rotation } = getProps(layer);
+  const { x, y, scaleX, scaleY, rotation } = getWorldProps(layer);
   const angle = rotation * Math.PI / 180;
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
@@ -61,7 +85,7 @@ export function localToStage(layer, localX, localY) {
 }
 
 export function stageToLocal(layer, point) {
-  const { x, y, scaleX, scaleY, rotation } = getProps(layer);
+  const { x, y, scaleX, scaleY, rotation } = getWorldProps(layer);
   const angle = rotation * Math.PI / 180;
   const dx = (point.x - view.x) / view.fit - x;
   const dy = (point.y - view.y) / view.fit - y;
@@ -72,7 +96,7 @@ export function stageToLocal(layer, point) {
 }
 
 export function getHandles(layer) {
-  const { scaleY, rotation } = getProps(layer);
+  const { scaleY, rotation } = getWorldProps(layer);
   const box = getLayerBox(layer);
   const toStage = (dirX, dirY) =>
     localToStage(layer, box.x + dirX * box.width / 2, box.y + dirY * box.height / 2);
@@ -130,14 +154,107 @@ function getImage(src) {
   return image;
 }
 
+// Satu elemen <video> per layer; suara diputar lewat audio.js, jadi elemen ini dibisukan.
+function videoFor(layer) {
+  const { src } = layer.content;
+  let entry = videos.get(layer.id);
+  if (entry?.src !== src) {
+    if (entry) releaseVideo(layer.id);
+    const element = document.createElement('video');
+    element.muted = true;
+    element.playsInline = true;
+    element.preload = 'auto';
+    for (const name of ['loadeddata', 'seeked']) element.addEventListener(name, () => requestDraw());
+    entry = { element, src, url: null };
+    videos.set(layer.id, entry);
+    fetch(src).then(response => response.blob()).then(blob => {
+      if (videos.get(layer.id) !== entry) return;
+      entry.url = URL.createObjectURL(blob);
+      element.src = entry.url;
+    });
+  }
+  return entry;
+}
+
+function releaseVideo(id) {
+  const entry = videos.get(id);
+  entry.element.pause();
+  if (entry.url) URL.revokeObjectURL(entry.url);
+  videos.delete(id);
+}
+
+// Detik di dalam file video untuk waktu proyek `time`, atau null bila layer tidak tampil saat itu.
+function videoTime(layer, time) {
+  if (!layer.visible || !isLive(layer, time)) return null;
+  return time - getSpan(layer).start + (layer.content.offset ?? 0);
+}
+
+// Video terpisah dari penghitung waktu proyek: putar saat Play, lompat ke frame saat scrub.
+function syncVideos() {
+  const layers = getProject().layers.filter(layer => layer.type === 'video');
+  for (const id of [...videos.keys()]) {
+    if (!layers.some(layer => layer.id === id)) releaseVideo(id);
+  }
+  const time = getTime();
+  const playing = isPlaying();
+  for (const layer of layers) {
+    const entry = videoFor(layer);
+    const { element } = entry;
+    if (!element.src) continue;
+    // Lompat hanya bila target baru; currentTime sebenarnya dibulatkan ke frame, jadi tidak dipakai sebagai pembanding.
+    const seek = target => {
+      if (Math.abs(target - (entry.target ?? -1)) <= 0.001) return;
+      element.currentTime = target;
+      entry.target = target;
+    };
+    const local = videoTime(layer, time);
+    if (local === null) {
+      if (!element.paused) element.pause();
+      continue;
+    }
+    if (playing) {
+      if (Math.abs(element.currentTime - local) > 0.2) {
+        element.currentTime = local;
+        entry.target = local;
+      }
+      if (element.paused) element.play().catch(() => {});
+    } else {
+      if (!element.paused) element.pause();
+      seek(local);
+    }
+  }
+}
+
+// Frame video yang sedang tampil, atau null bila di luar klip atau belum siap.
+function videoFrame(layer) {
+  const element = videos.get(layer.id)?.element;
+  return element && element.readyState >= 2 && videoTime(layer, getTime()) !== null ? element : null;
+}
+
+function drawLayers(context, parentId) {
+  for (const layer of getChildren(parentId)) {
+    if (layer.visible && layer.type !== 'audio' && isActive(layer)) drawLayer(context, layer);
+  }
+}
+
 function drawLayer(context, layer) {
   const props = getProps(layer);
+  if (layer.type === 'group') {
+    context.save();
+    context.globalAlpha *= props.opacity;
+    context.translate(props.x, props.y);
+    context.rotate(props.rotation * Math.PI / 180);
+    context.scale(props.scaleX, props.scaleY);
+    drawLayers(context, layer.id);
+    context.restore();
+    return;
+  }
   const content = isPath(layer) ? { ...layer.content, points: props.path } : layer.content;
   const { width, height } = getLayerBox(layer);
   context.save();
   const baseScale = Math.hypot(context.getTransform().a, context.getTransform().b);
   context.filter = filterOf(props, baseScale);
-  context.globalAlpha = props.opacity;
+  context.globalAlpha *= props.opacity;
   context.translate(props.x, props.y);
   context.rotate(props.rotation * Math.PI / 180);
   context.scale(props.scaleX, props.scaleY);
@@ -176,6 +293,9 @@ function drawLayer(context, layer) {
     if (image.complete && image.naturalWidth) {
       context.drawImage(image, -width / 2, -height / 2, width, height);
     }
+  } else if (layer.type === 'video') {
+    const frame = videoFrame(layer);
+    if (frame) context.drawImage(frame, -width / 2, -height / 2, width, height);
   }
   context.restore();
 }
@@ -288,6 +408,7 @@ export function initRenderer(canvas, overlay) {
     frame = 0;
     const project = getProject();
     if (!computeView()) return;
+    syncVideos();
     const { fit } = view;
     Object.assign(canvas.style, {
       left: `${view.x}px`, top: `${view.y}px`,
@@ -300,16 +421,14 @@ export function initRenderer(canvas, overlay) {
     context.setTransform(scale, 0, 0, scale, 0, 0);
     context.fillStyle = project.background ?? '#ffffff';
     context.fillRect(0, 0, project.width, project.height);
-    for (const layer of project.layers) {
-      if (layer.visible && layer.type !== 'audio') drawLayer(context, layer);
-    }
+    drawLayers(context, null);
 
     const pixelRatio = window.devicePixelRatio || 1;
     resize(overlay, Math.round(stage.clientWidth * pixelRatio), Math.round(stage.clientHeight * pixelRatio));
     overlayContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
     overlayContext.clearRect(0, 0, stage.clientWidth, stage.clientHeight);
     const selected = getSelectedLayer();
-    if (!selected?.visible || selected.type === 'audio') return;
+    if (!selected?.visible || selected.type === 'audio' || !isLive(selected)) return;
     if (getTool() !== 'pen') drawSelection(overlayContext, selected);
     else if (isPath(selected)) drawPen(overlayContext, selected);
   }

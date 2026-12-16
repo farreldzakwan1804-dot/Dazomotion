@@ -1,8 +1,9 @@
 import {
-  getProject, getSelectedLayer, selectLayer, updateProps, getProps, setPlaying, isPlaying,
+  getProject, getSelectedLayer, selectLayer, updateProps, setPlaying, isPlaying,
   getTool, setTool, isPath, getPointIndex, getAngleSnap, selectPoint,
   startPath, appendPoint, setPoint, insertPoint, deletePoint, setClosed,
-  getViewport, setViewport, clampZoom, getPath
+  getViewport, setViewport, clampZoom, getPath, getWorldProps, getChildren, getRootLayer, isInteractive,
+  worldToLocalProps
 } from './state.js';
 import { undo, redo } from './history.js';
 import {
@@ -31,7 +32,7 @@ function offsetFromCenter(props, point) {
 }
 
 function hitHandle(layer, point) {
-  if (!layer || !layer.visible || layer.locked || layer.type === 'audio') return null;
+  if (!layer || layer.type === 'audio' || !isInteractive(layer)) return null;
   const { corners, rotate, center } = getHandles(layer);
   if (distance(point, rotate) <= HANDLE_RADIUS) return 'rotate';
   // Pada objek kecil, area dekat pusat tetap untuk menggeser.
@@ -43,9 +44,10 @@ function hitHandle(layer, point) {
 }
 
 function isHit(layer, point) {
-  if (!layer || !layer.visible || layer.locked || layer.type === 'audio') return false;
+  if (!layer || layer.type === 'audio' || !isInteractive(layer)) return false;
+  if (layer.type === 'group') return getChildren(layer.id).some(child => isHit(child, point));
   const { fit } = getView();
-  const props = getProps(layer);
+  const props = getWorldProps(layer);
   const local = stageToLocal(layer, point);
   // Skala layar per satuan lokal.
   const scaleX = Math.abs(props.scaleX) * fit || 0.01;
@@ -56,8 +58,10 @@ function isHit(layer, point) {
     && Math.abs(local.y - box.y) <= Math.max(box.height / 2, MIN_HIT_HALF / scaleY);
 }
 
+// Mengenai isi grup = memilih grup terluar, bukan anaknya.
 function hitLayer(point) {
-  return getProject().layers.findLast(layer => isHit(layer, point)) ?? null;
+  const leaf = getProject().layers.findLast(layer => layer.type !== 'group' && isHit(layer, point));
+  return leaf ? getRootLayer(leaf) : null;
 }
 
 function scaled(start, ratio) {
@@ -367,7 +371,7 @@ export function initInteraction(stage) {
     }
     drag = {
       pointerId: event.pointerId, id: layer.id, mode, start: point,
-      props: getProps(layer), keepAspect: layer.type !== 'shape', moved: false
+      props: getWorldProps(layer), keepAspect: !['shape', 'group'].includes(layer.type), moved: false
     };
     stage.setPointerCapture(event.pointerId);
   });
@@ -392,7 +396,10 @@ export function initInteraction(stage) {
     if (drag.pen) {
       setHover(null);
       penMove(drag, point, event);
-    } else updateProps(drag.id, dragChanges(drag, point));
+    } else {
+      const layer = getProject().layers.find(item => item.id === drag.id);
+      if (layer) updateProps(drag.id, worldToLocalProps(layer, dragChanges(drag, point)));
+    }
   });
 
   const endDrag = event => {

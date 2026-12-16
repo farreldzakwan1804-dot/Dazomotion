@@ -1,6 +1,7 @@
 import {
   subscribe, getProject, getSelectedLayer, getTime, isPlaying, findKeyframe,
-  setTime, setPlaying, selectLayer, toggleKeyframes, moveKeyframes, ANIMATABLE
+  setTime, setPlaying, selectLayer, toggleKeyframes, moveKeyframes, getLayerTree, getSpan, computeSpan, applySpan,
+  splitLayer, isMedia, ANIMATABLE
 } from './state.js';
 import { getPeaks, gainAt } from './audio.js';
 
@@ -23,27 +24,48 @@ function keyTimes(layer) {
   return [...new Set(times)].filter(time => time <= duration).sort((a, b) => a - b);
 }
 
-// Klip audio di lane: gelombang dikalikan volume dan fade, dipotong di akhir proyek.
-function buildClip(content) {
+// Kunci tanpa data URL (bisa berukuran megabita) supaya render tidak lambat.
+const barKey = layer => {
+  const { start, end } = getSpan(layer);
+  return isMedia(layer)
+    ? [start, end, ...['offset', 'volume', 'fadeIn', 'fadeOut', 'muted'].map(key => layer.content[key])]
+    : [start, end];
+};
+
+// Batang layer di lane: seret badan untuk memindah, seret ujung untuk memotong.
+// Audio/video menampilkan gelombang suara untuk bagian yang sedang dipakai.
+function buildBar(layer) {
   const { duration } = getProject();
-  const visible = Math.min(content.duration, duration - content.start);
-  if (visible <= 0) return null;
-  const bins = Math.max(1, Math.ceil(WAVE_BINS * visible / content.duration));
-  const canvas = createElement('canvas', { className: 'tl-wave', width: bins, height: WAVE_HEIGHT });
-  const clip = createElement('div', { className: 'tl-clip' }, canvas);
-  clip.classList.toggle('muted', content.muted);
-  clip.style.left = percent(content.start);
-  clip.style.width = `${visible / duration * 100}%`;
-  getPeaks(content.src, WAVE_BINS).then(peaks => {
-    const context = canvas.getContext('2d');
-    context.fillStyle = '#9db8ff';
-    for (let index = 0; index < bins; index++) {
-      const level = Math.min(1, peaks[index] * gainAt(content, (index + 0.5) / WAVE_BINS * content.duration));
-      const height = Math.max(1, level * WAVE_HEIGHT);
-      context.fillRect(index, (WAVE_HEIGHT - height) / 2, 1, height);
-    }
-  }).catch(() => {});
-  return clip;
+  const { start, end } = getSpan(layer);
+  const bar = createElement('div', { className: `tl-bar tl-${layer.type}` });
+  bar.style.left = percent(Math.min(start, duration));
+  bar.style.width = `${Math.max(0, Math.min(end, duration) - start) / duration * 100}%`;
+  if (isMedia(layer)) {
+    const { content } = layer;
+    bar.classList.toggle('muted', content.muted);
+    const length = end - start;
+    const offset = content.offset ?? 0;
+    const bins = Math.max(1, Math.min(WAVE_BINS, Math.ceil(WAVE_BINS * length / content.duration)));
+    const canvas = createElement('canvas', { className: 'tl-wave', width: bins, height: WAVE_HEIGHT });
+    bar.append(canvas);
+    getPeaks(content.src, WAVE_BINS).then(peaks => {
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#9db8ff';
+      for (let index = 0; index < bins; index++) {
+        const local = (index + 0.5) / bins * length;
+        const source = Math.min(WAVE_BINS - 1, Math.floor((offset + local) / content.duration * WAVE_BINS));
+        const level = Math.min(1, peaks[source] * gainAt({ ...content, duration: length }, local));
+        const height = Math.max(1, level * WAVE_HEIGHT);
+        context.fillRect(index, (WAVE_HEIGHT - height) / 2, 1, height);
+      }
+    }).catch(() => {});
+  }
+  for (const mode of ['start', 'end']) {
+    const handle = createElement('span', { className: `tl-handle tl-handle-${mode}` });
+    handle.dataset.mode = mode;
+    bar.append(handle);
+  }
+  return bar;
 }
 
 export function initTimeline(container) {
@@ -51,9 +73,10 @@ export function initTimeline(container) {
   const playButton = createElement('button', { className: 'tl-play' });
   const timeLabel = createElement('span', { className: 'tl-time' });
   const keyButton = createElement('button', { className: 'tl-key' });
+  const splitButton = createElement('button', { className: 'tl-split', textContent: '✂', title: 'Potong layer terpilih di playhead', ariaLabel: 'Potong layer di playhead' });
   const content = createElement('div', { className: 'tl-content' });
   container.replaceChildren(
-    createElement('div', { className: 'tl-controls' }, toStart, playButton, timeLabel, keyButton),
+    createElement('div', { className: 'tl-controls' }, toStart, playButton, timeLabel, keyButton, splitButton),
     createElement('div', { className: 'tl-scroll' }, content)
   );
 
@@ -95,6 +118,47 @@ export function initTimeline(container) {
     diamond.addEventListener('pointerup', onEnd);
     diamond.addEventListener('pointercancel', onEnd);
   }
+  // Geser/potong batang: tampilan mengikuti jari, data berubah saat dilepas.
+  function startBarDrag(event, bar, layer) {
+    if (event.button !== 0) return;
+    const mode = event.target.dataset.mode ?? 'move';
+    const lane = bar.parentElement;
+    const rect = () => lane.getBoundingClientRect();
+    const timeAt = clientX => Math.min(1, Math.max(0, (clientX - rect().left) / rect().width)) * getProject().duration;
+    const grabTime = timeAt(event.clientX);
+    const original = getSpan(layer);
+    const { duration } = getProject();
+    let target = null;
+    bar.setPointerCapture(event.pointerId);
+
+    const targetFor = clientX => {
+      const time = timeAt(clientX);
+      return mode === 'move' ? original.start + time - grabTime : time;
+    };
+    const onMove = move => {
+      if (move.pointerId !== event.pointerId) return;
+      if (target === null && Math.abs(move.clientX - event.clientX) < DRAG_THRESHOLD) return;
+      target = targetFor(move.clientX);
+      const next = computeSpan(layer, mode, target);
+      bar.style.left = percent(next.start);
+      bar.style.width = `${(next.end - next.start) / duration * 100}%`;
+    };
+    const onEnd = end => {
+      if (end.pointerId !== event.pointerId) return;
+      bar.removeEventListener('pointermove', onMove);
+      bar.removeEventListener('pointerup', onEnd);
+      bar.removeEventListener('pointercancel', onEnd);
+      if (end.type === 'pointerup' && target !== null) {
+        setPlaying(false);
+        applySpan(layer.id, mode, target);
+      }
+      selectLayer(layer.id);
+    };
+    bar.addEventListener('pointermove', onMove);
+    bar.addEventListener('pointerup', onEnd);
+    bar.addEventListener('pointercancel', onEnd);
+  }
+
   let rulerLane;
   let frameRequest = 0;
   let clockStart = 0;
@@ -120,7 +184,7 @@ export function initTimeline(container) {
   function buildRows() {
     const { layers, duration } = getProject();
     const selectedId = getSelectedLayer()?.id;
-    const key = JSON.stringify([duration, selectedId, layers.map(layer => [layer.id, layer.name, keyTimes(layer), layer.type === 'audio' ? layer.content : 0])]);
+    const key = JSON.stringify([duration, selectedId, layers.map(layer => [layer.id, layer.name, layer.parentId, keyTimes(layer), barKey(layer)])]);
     if (key === rowsKey) return;
     rowsKey = key;
 
@@ -134,11 +198,14 @@ export function initTimeline(container) {
     const ruler = createElement('div', { className: 'tl-row tl-ruler' },
       createElement('span', { className: 'tl-name' }), rulerLane);
 
-    const rows = [...layers].reverse().map(layer => {
-      const name = createElement('button', { className: 'tl-name', textContent: layer.name });
+    const rows = getLayerTree().map(({ layer, depth }) => {
+      const name = createElement('button', { className: 'tl-name', textContent: `${layer.type === 'group' ? '▣ ' : ''}${layer.name}` });
+      name.style.paddingLeft = `${8 + depth * 12}px`;
       name.addEventListener('click', () => selectLayer(layer.id));
       const lane = createElement('div', { className: 'tl-lane' });
-      if (layer.type === 'audio') lane.append(buildClip(layer.content) ?? '');
+      const bar = buildBar(layer);
+      bar.addEventListener('pointerdown', event => startBarDrag(event, bar, layer));
+      lane.append(bar);
       for (const time of keyTimes(layer)) {
         const label = `Keyframe ${time.toFixed(2)} dtk`;
         const diamond = createElement('button', { className: 'tl-diamond', title: label, ariaLabel: label });
@@ -170,6 +237,7 @@ export function initTimeline(container) {
     timeLabel.textContent = `${getTime().toFixed(2)} / ${duration.toFixed(2)} s`;
     playButton.textContent = isPlaying() ? '❚❚' : '▶';
     playButton.ariaLabel = playButton.title = isPlaying() ? 'Jeda' : 'Putar';
+    splitButton.disabled = !layer || layer.type === 'group';
     keyButton.disabled = !layer;
     keyButton.textContent = keyed ? '◆ Hapus' : '◇ Keyframe';
     keyButton.title = keyed ? 'Hapus keyframe di waktu ini' : 'Tambah keyframe di waktu ini';
@@ -181,6 +249,11 @@ export function initTimeline(container) {
     setTime(0);
   });
   playButton.addEventListener('click', () => setPlaying(!isPlaying()));
+  splitButton.addEventListener('click', () => {
+    setPlaying(false);
+    const error = splitLayer(getSelectedLayer().id);
+    if (error) alert(error);
+  });
   keyButton.addEventListener('click', () => {
     setPlaying(false);
     toggleKeyframes(getSelectedLayer().id, ANIMATABLE);
@@ -195,7 +268,7 @@ export function initTimeline(container) {
   }
 
   content.addEventListener('pointerdown', event => {
-    if (scrubPointer !== null || event.button !== 0 || event.target.closest('button')) return;
+    if (scrubPointer !== null || event.button !== 0 || event.target.closest('button, .tl-bar')) return;
     if (event.clientX < rulerLane.getBoundingClientRect().left - LANE_PADDING) return;
     scrubPointer = event.pointerId;
     content.setPointerCapture(event.pointerId);

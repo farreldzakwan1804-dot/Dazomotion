@@ -1,4 +1,4 @@
-import { subscribe, getProject, getTime, isPlaying } from './state.js';
+import { subscribe, getProject, getTime, isPlaying, getSpan } from './state.js';
 
 const buffers = new Map();
 const peaksCache = new Map();
@@ -58,13 +58,16 @@ function stopAll() {
   active = [];
 }
 
-// at = posisi playhead (detik) saat klip dijadwalkan.
-function playClip(ctx, buffer, content, at) {
-  const length = buffer.duration;
-  const offset = at - content.start;
-  if (offset >= length) return;
-  const from = Math.max(0, offset);
-  const when = ctx.currentTime + Math.max(0, -offset);
+// at = posisi playhead (detik) saat klip dijadwalkan; klip = batang layer, isinya mulai dari content.offset.
+function playClip(ctx, buffer, layer, at) {
+  const { content } = layer;
+  const { start, end } = getSpan(layer);
+  const sourceOffset = content.offset ?? 0;
+  const length = Math.min(end - start, buffer.duration - sourceOffset);
+  const elapsed = at - start;
+  if (length <= 0 || elapsed >= length) return;
+  const from = Math.max(0, elapsed);
+  const when = ctx.currentTime + Math.max(0, -elapsed);
   const params = { ...content, duration: length };
   const source = ctx.createBufferSource();
   const gain = ctx.createGain();
@@ -74,7 +77,7 @@ function playClip(ctx, buffer, content, at) {
     if (u > from) gain.gain.linearRampToValueAtTime(gainAt(params, u), when + u - from);
   }
   source.connect(gain).connect(ctx.destination);
-  source.start(when, from);
+  source.start(when, sourceOffset + from, length - from);
   active.push({ source, gain });
 }
 
@@ -84,9 +87,9 @@ function startAll() {
   // Jadwalkan setelah konteks benar-benar berjalan agar tetap sinkron dengan playhead.
   ctx.resume().then(() => {
     for (const layer of getProject().layers) {
-      if (layer.type !== 'audio' || !layer.visible || layer.content.muted) continue;
+      if (!['audio', 'video'].includes(layer.type) || !layer.visible || layer.content.muted) continue;
       loadAudio(layer.content.src).then(buffer => {
-        if (mine === session) playClip(ctx, buffer, layer.content, getTime());
+        if (mine === session) playClip(ctx, buffer, layer, getTime());
       }).catch(() => {});
     }
   });

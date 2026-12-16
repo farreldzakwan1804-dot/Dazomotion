@@ -1,11 +1,12 @@
 import {
   subscribe, getProject, getSelectedLayer, selectLayer, addLayer,
-  updateProps, updateContent, removeLayer, moveLayer, setPreviewScale,
+  updateProps, updateContent, removeLayer, setPreviewScale,
   getProps, findKeyframe, toggleKeyframes, setPlaying, setProjectSettings,
   getSegment, setEase,
   getTool, setTool, isPath, getPointIndex, getAngleSnap, toggleAngleSnap,
   setClosed, deletePoint, reversePath, setPointType, setEffect, resetEffects, updateAudio,
-  getViewport, resetViewport, addPathLayers
+  getViewport, resetViewport, addPathLayers, addGroup, ungroup, setParent, getLayerTree, reorderSiblings,
+  getSpan, applySpan, splitLayer
 } from './state.js';
 import { EFFECTS } from './effects.js';
 import { loadAudio } from './audio.js';
@@ -20,6 +21,7 @@ const SWIPE_CLOSE_DISTANCE = 40;
 const MAX_IMAGE_SIZE = 1920;
 const MAX_IMPORT_BYTES = 50 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 15 * 1024 * 1024;
 const MAX_SVG_BYTES = 5 * 1024 * 1024;
 const SAVE_LABELS = { saved: '✓ Tersimpan', saving: 'Menyimpan…', error: '⚠ Gagal simpan' };
 const FPS_OPTIONS = [12, 15, 24, 25, 30, 60];
@@ -94,7 +96,7 @@ function renderLayerList() {
   if (reordering) return;
   const { layers } = getProject();
   const selectedId = getSelectedLayer()?.id;
-  const key = JSON.stringify([selectedId, layers.map(layer => [layer.id, layer.name])]);
+  const key = JSON.stringify([selectedId, layers.map(layer => [layer.id, layer.name, layer.parentId, layer.type])]);
   if (key === layerListKey) return;
   layerListKey = key;
 
@@ -103,11 +105,14 @@ function renderLayerList() {
     return;
   }
   const list = createElement('ul', { className: 'layer-list' });
-  // Layer teratas ditampilkan paling atas.
-  for (const layer of [...layers].reverse()) {
+  // Layer teratas paling atas; isi grup menjorok di bawah grupnya.
+  for (const { layer, depth } of getLayerTree()) {
     const grip = createElement('button', { className: 'grip', textContent: '≡', title: 'Seret untuk mengubah urutan' });
-    const name = createElement('button', { className: 'layer-name', textContent: layer.name });
+    const name = createElement('button', { className: 'layer-name', textContent: `${layer.type === 'group' ? '▣ ' : ''}${layer.name}` });
     const row = createElement('li', { className: 'layer-row' }, grip, name);
+    row.dataset.id = layer.id;
+    row.dataset.parent = layer.parentId ?? '';
+    row.style.paddingLeft = `${depth * 18}px`;
     row.classList.toggle('selected', layer.id === selectedId);
     name.addEventListener('click', () => selectLayer(layer.id));
     grip.addEventListener('pointerdown', event => startReorder(event, list, row, layer.id));
@@ -141,10 +146,11 @@ function startReorder(event, list, row, layerId) {
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onEnd);
     window.removeEventListener('pointercancel', onEnd);
-    const rows = [...list.children];
+    // Urutan layer sejajar dibaca dari posisi baris; di data, urutan dari bawah ke atas.
+    const siblings = [...list.children].filter(item => item.dataset.parent === row.dataset.parent);
     reordering = false;
     layerListKey = '';
-    moveLayer(layerId, rows.length - 1 - rows.indexOf(row));
+    reorderSiblings(row.dataset.parent || null, siblings.map(item => item.dataset.id).reverse());
   }
 
   window.addEventListener('pointermove', onMove);
@@ -170,8 +176,17 @@ function initAddButtons() {
         byId('audio-input').click();
         return;
       }
+      if (button.dataset.add === 'video') {
+        byId('video-input').click();
+        return;
+      }
       if (button.dataset.add === 'svg') {
         byId('svg-input').click();
+        return;
+      }
+      if (button.dataset.add === 'group') {
+        addGroup();
+        closeSheet();
         return;
       }
       const [type, label, createContent] = NEW_LAYERS[button.dataset.add];
@@ -183,6 +198,12 @@ function initAddButtons() {
     const [file] = fileInput.files;
     if (file) importImage(file);
     fileInput.value = '';
+  });
+  const videoInput = byId('video-input');
+  videoInput.addEventListener('change', () => {
+    const [file] = videoInput.files;
+    if (file) importVideo(file);
+    videoInput.value = '';
   });
   const svgInput = byId('svg-input');
   svgInput.addEventListener('change', () => {
@@ -211,17 +232,49 @@ async function importSvg(file) {
   }
 }
 
+const readAsDataUrl = file => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result);
+  reader.onerror = () => reject(reader.error);
+  reader.readAsDataURL(file);
+});
+
+// Video disimpan sebagai data URL di dalam proyek, jadi ukurannya dibatasi.
+async function importVideo(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    if (!file.type.startsWith('video/')) throw new Error('format tidak dikenali');
+    if (file.size > MAX_VIDEO_BYTES) throw new Error('lebih dari 15 MB');
+    const video = await new Promise((resolve, reject) => {
+      const element = document.createElement('video');
+      element.preload = 'metadata';
+      element.onloadedmetadata = () => resolve(element);
+      element.onerror = () => reject(new Error('browser ini tidak bisa memutar video tersebut'));
+      element.src = url;
+    });
+    const { duration, videoWidth: width, videoHeight: height } = video;
+    if (!width || !height || !Number.isFinite(duration)) throw new Error('ukuran atau durasi tidak diketahui');
+    const project = getProject();
+    const scale = Math.min(1, project.width * 0.8 / width, project.height * 0.8 / height);
+    addLayer('video', 'Video', {
+      src: await readAsDataUrl(file), name: file.name, duration, width, height,
+      start: 0, volume: 1, fadeIn: 0, fadeOut: 0, muted: false
+    }, { scaleX: scale, scaleY: scale });
+    closeSheet();
+  } catch (error) {
+    console.error(error);
+    alert(`Video tidak bisa dibuka: ${error.message}`);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 // Audio disimpan sebagai data URL, seperti gambar.
 async function importAudio(file) {
   try {
     if (!file.type.startsWith('audio/')) throw new Error('format tidak dikenali');
     if (file.size > MAX_AUDIO_BYTES) throw new Error('lebih dari 10 MB');
-    const src = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(file);
-    });
+    const src = await readAsDataUrl(file);
     const { duration } = await loadAudio(src);
     addLayer('audio', 'Audio', {
       src, name: file.name, duration, start: 0, volume: 1, fadeIn: 0, fadeOut: 0, muted: false
@@ -267,7 +320,8 @@ async function importImage(file) {
 
 function renderProps() {
   const layer = getSelectedLayer();
-  const key = layer?.id ?? '';
+  // Daftar grup ikut kunci agar pilihan "Grup induk" selalu terbaru.
+  const key = layer ? JSON.stringify([layer.id, layer.parentId, getProject().layers.filter(item => item.type === 'group').map(item => item.id)]) : '';
   if (key !== propsKey) {
     propsKey = key;
     propSyncs = [];
@@ -377,7 +431,6 @@ function buildLayerForm(layer) {
       field => {
         if (Number.isFinite(field.valueAsNumber)) updateAudio(id, { [key]: field.valueAsNumber / factor });
       });
-    addAudioField('Mulai (dtk)', 'start', numberInput());
     addAudioField('Volume (%)', 'volume', createElement('input', { type: 'range', min: 0, max: 200, step: 1 }), 100);
     addAudioField('Fade in (dtk)', 'fadeIn', numberInput());
     addAudioField('Fade out (dtk)', 'fadeOut', numberInput());
@@ -385,6 +438,55 @@ function buildLayerForm(layer) {
     form.append(createField('Bisukan', mute));
     mute.addEventListener('change', () => updateAudio(id, { muted: mute.checked }));
     propSyncs.push(current => { mute.checked = current.content.muted; });
+  }
+
+  // Kapan layer muncul dan hilang; ujung kiri/kanan batang di timeline bisa juga diseret.
+  function addTimingFields() {
+    const timeField = (label, mode) => addField(label, numberInput(),
+      current => Math.round(getSpan(current)[mode] * 100) / 100,
+      input => {
+        if (Number.isFinite(input.valueAsNumber)) {
+          setPlaying(false);
+          applySpan(id, mode, input.valueAsNumber);
+        }
+      });
+    timeField('Muncul (dtk)', 'start');
+    timeField('Hilang (dtk)', 'end');
+    if (type === 'group') return;
+    const splitButton = createElement('button', { className: 'wide-button', textContent: '✂ Potong di playhead' });
+    splitButton.addEventListener('click', () => {
+      setPlaying(false);
+      const error = splitLayer(id);
+      if (error) alert(error);
+    });
+    form.append(splitButton);
+  }
+
+  // Pilihan induk: grup lain yang bukan diri sendiri atau turunannya.
+  function addParentField() {
+    const { layers } = getProject();
+    const isInside = (group, ancestorId) => {
+      for (let current = group, guard = 0; current && guard < 50; guard++) {
+        if (current.id === ancestorId) return true;
+        current = layers.find(item => item.id === current.parentId);
+      }
+      return false;
+    };
+    const groups = layers.filter(item => item.type === 'group' && !isInside(item, id));
+    if (!groups.length && !layer.parentId) return;
+    const select = createElement('select', {},
+      createElement('option', { value: '', textContent: 'Tanpa grup' }),
+      ...groups.map(group => createElement('option', { value: group.id, textContent: group.name })));
+    select.value = layer.parentId ?? '';
+    select.addEventListener('change', () => {
+      setPlaying(false);
+      const error = setParent(id, select.value || null);
+      if (error) {
+        alert(error);
+        select.value = layer.parentId ?? '';
+      }
+    });
+    form.append(createField('Grup induk', select));
   }
 
   function addPathFields() {
@@ -425,11 +527,16 @@ function buildLayerForm(layer) {
 
   if (type === 'audio') {
     addAudioFields();
+    addTimingFields();
     const removeButton = createElement('button', { className: 'danger', textContent: 'Hapus layer' });
     removeButton.addEventListener('click', () => removeLayer(id));
     form.append(removeButton);
     return form;
   }
+
+  if (type !== 'audio') addParentField();
+  if (type === 'video') addAudioFields();
+  addTimingFields();
 
   if (type === 'text') {
     addField('Isi teks', createElement('textarea', { rows: 2 }),
@@ -457,6 +564,19 @@ function buildLayerForm(layer) {
         if (Number.isFinite(value)) updateProps(id, { [key]: Math.min(max, Math.max(min, value)) / factor });
       });
     addKeyButton(field, key, label);
+  }
+
+  if (type === 'group') {
+    const ungroupButton = createElement('button', { className: 'wide-button', textContent: 'Bubarkan grup' });
+    ungroupButton.addEventListener('click', () => {
+      const error = ungroup(id);
+      if (error) alert(error);
+    });
+    form.append(ungroupButton);
+    const removeGroup = createElement('button', { className: 'danger', textContent: 'Hapus grup dan isinya' });
+    removeGroup.addEventListener('click', () => removeLayer(id));
+    form.append(removeGroup);
+    return form;
   }
 
   form.append(createElement('h3', { className: 'form-heading', textContent: 'Efek' }));

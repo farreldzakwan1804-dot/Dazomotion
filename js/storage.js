@@ -1,5 +1,5 @@
 import {
-  getProject, loadProject, createProject, setProjectName, onProjectChange, ANIMATABLE
+  getProject, loadProject, createProject, setProjectName, onProjectChange, ANIMATABLE, multiply
 } from './state.js';
 import { sanitizeEffects, EFFECTS } from './effects.js';
 
@@ -190,31 +190,59 @@ function normalizeProject(data) {
     fps: numberIn(data.fps, 1, 60),
     duration: numberIn(data.duration, 0.5, 600),
     background: HEX_COLOR.test(data.background) ? data.background : '#ffffff',
-    layers: data.layers.map((layer, index) => {
+    layers: fixParents(data.layers.map((layer, index) => {
       const normalized = normalizeLayer(layer);
       if (ids.has(normalized.id)) normalized.id = `${normalized.id}-${index}`;
       ids.add(normalized.id);
       return normalized;
-    })
+    }))
   };
+}
+
+// Induk harus grup yang ada dan tidak boleh membentuk lingkaran; selain itu layer jadi layer akar.
+function fixParents(layers) {
+  const byId = new Map(layers.map(layer => [layer.id, layer]));
+  const valid = layer => {
+    const parent = byId.get(layer.parentId);
+    return parent?.type === 'group' && layer.type !== 'audio';
+  };
+  for (const layer of layers) {
+    if (layer.parentId && !valid(layer)) layer.parentId = null;
+  }
+  for (const layer of layers) {
+    const seen = new Set([layer.id]);
+    for (let parent = byId.get(layer.parentId); parent; parent = byId.get(parent.parentId)) {
+      if (seen.has(parent.id)) {
+        layer.parentId = null;
+        break;
+      }
+      seen.add(parent.id);
+    }
+  }
+  return layers;
 }
 
 function normalizeContent(type, content = {}) {
   const color = HEX_COLOR.test(content.fill) ? content.fill : '#000000';
-  if (type === 'audio') {
-    if (!String(content.src).startsWith('data:audio/')) invalid();
+  if (type === 'group') return {};
+  if (type === 'audio' || type === 'video') {
+    if (!String(content.src).startsWith(`data:${type}/`)) invalid();
     const duration = numberIn(content.duration, 0.01, 36000);
     const fadeIn = numberIn(content.fadeIn ?? 0, 0, duration);
-    return {
+    const media = {
       src: content.src,
-      name: String(content.name ?? 'Audio'),
+      name: String(content.name ?? type),
       duration,
       start: numberIn(content.start ?? 0, 0, 600),
       volume: numberIn(content.volume ?? 1, 0, 2),
       fadeIn,
       fadeOut: numberIn(content.fadeOut ?? 0, 0, duration - fadeIn),
-      muted: content.muted === true
+      muted: content.muted === true,
+      offset: numberIn(content.offset ?? 0, 0, duration)
     };
+    return type === 'video'
+      ? { ...media, width: numberIn(content.width, 1, 16384), height: numberIn(content.height, 1, 16384) }
+      : media;
   }
   if (type === 'text') {
     return { text: String(content.text ?? ''), fontSize: numberIn(content.fontSize, 1, 2000), fill: color };
@@ -271,8 +299,17 @@ function normalizeKeyframes(keyframes = {}) {
   return output;
 }
 
+// Batang waktu opsional; yang tidak sah dibuang sehingga layer tampil penuh.
+function normalizeSpan(span) {
+  const start = Number(span?.start);
+  const end = span?.end === null || span?.end === undefined ? null : Number(span.end);
+  const valid = Number.isFinite(start) && start >= 0 && start <= 3600
+    && (end === null || (Number.isFinite(end) && end >= start + 0.01 && end <= 3600));
+  return valid ? { span: { start, end } } : {};
+}
+
 function normalizeLayer(layer) {
-  if (!['shape', 'text', 'image', 'audio'].includes(layer?.type)) invalid();
+  if (!['shape', 'text', 'image', 'audio', 'video', 'group'].includes(layer?.type)) invalid();
   const props = layer.props ?? {};
   const content = normalizeContent(layer.type, layer.content);
   const keyframes = normalizeKeyframes(layer.keyframes);
@@ -284,11 +321,12 @@ function normalizeLayer(layer) {
     id: String(layer.id),
     type: layer.type,
     name: String(layer.name || 'Layer'),
-    parentId: null,
+    parentId: typeof layer.parentId === 'string' ? layer.parentId : null,
     visible: layer.visible !== false,
     locked: layer.locked === true,
     props: Object.fromEntries(ANIMATABLE.map(key => [key, numberIn(props[key])])),
     content,
+    ...normalizeSpan(layer.span),
     effects: sanitizeEffects(layer.effects),
     keyframes
   };
@@ -310,11 +348,6 @@ const NAMED_COLORS = {
 const IDENTITY = [1, 0, 0, 1, 0, 0];
 const NUMBER = /[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/y;
 
-const multiply = (m, n) => [
-  m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
-  m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
-  m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]
-];
 const applyMatrix = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 
 function parseTransform(text) {

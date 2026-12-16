@@ -476,12 +476,6 @@ h2 {
 .field input[type="range"] { min-height: 44px; }
 
 /* Fase 6b */
-.tl-clip {
-  position: absolute; top: 3px; bottom: 3px;
-  border: 1px solid var(--accent); border-radius: 4px;
-  background: #4f8cff33; overflow: hidden; pointer-events: none;
-}
-.tl-clip.muted { opacity: .4; }
 .tl-wave { display: block; width: 100%; height: 100%; }
 
 /* Fase 6c */
@@ -491,3 +485,21 @@ h2 {
 /* Fase 6f */
 .field-note { display: flex; align-items: center; min-height: 44px; font-size: 13px; color: var(--muted); }
 #pen-bar button.animated { color: var(--accent); }
+
+/* Fase 6i: batang waktu layer */
+.tl-bar {
+  position: absolute; top: 4px; bottom: 4px; min-width: 6px;
+  border: 1px solid var(--accent); border-radius: 4px;
+  background: #4f8cff40; overflow: hidden; cursor: grab; touch-action: none;
+}
+.tl-row.selected .tl-bar { background: #4f8cff80; border-width: 2px; }
+.tl-audio { border-color: #4fc38c; background: #4fc38c40; }
+.tl-video { border-color: #e0a04f; background: #e0a04f40; }
+.tl-bar.muted { opacity: .45; }
+.tl-handle {
+  position: absolute; top: 0; bottom: 0; width: min(14px, 30%);
+  background: #ffffff55; cursor: ew-resize;
+}
+.tl-handle-start { left: 0; }
+.tl-handle-end { right: 0; }
+.tl-split { min-width: 44px; }

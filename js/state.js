@@ -173,11 +173,13 @@ export function selectLayer(id) {
   notify();
 }
 
+const newId = () => `layer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
 function pushLayer(type, label, content, props = {}) {
   let number = 1;
   while (project.layers.some(layer => layer.name === `${label} ${number}`)) number++;
   const offset = (project.layers.length % 8) * 24;
-  const id = `layer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  const id = newId();
   project.layers.push({
     id, type, name: `${label} ${number}`, parentId: null, visible: true, locked: false,
     props: {
@@ -311,13 +313,13 @@ export function resetEffects(id) {
 
 export function updateAudio(id, changes) {
   const layer = findLayer(id);
-  if (layer?.type !== 'audio') return;
+  if (!isMedia(layer)) return;
   const { content } = layer;
-  if ('start' in changes) content.start = clamp(changes.start, 0, 600);
+  const { start, end } = getSpan(layer);
   if ('volume' in changes) content.volume = clamp(changes.volume, 0, 2);
   if ('muted' in changes) content.muted = changes.muted === true;
-  if ('fadeIn' in changes) content.fadeIn = clamp(changes.fadeIn, 0, content.duration - content.fadeOut);
-  if ('fadeOut' in changes) content.fadeOut = clamp(changes.fadeOut, 0, content.duration - content.fadeIn);
+  if ('fadeIn' in changes) content.fadeIn = clamp(changes.fadeIn, 0, end - start - content.fadeOut);
+  if ('fadeOut' in changes) content.fadeOut = clamp(changes.fadeOut, 0, end - start - content.fadeIn);
   changed();
 }
 
@@ -369,18 +371,309 @@ export function moveKeyframes(id, fromTime, toTime) {
   changed();
 }
 
+// Menghapus grup ikut menghapus semua isinya.
 export function removeLayer(id) {
-  project.layers = project.layers.filter(layer => layer.id !== id);
-  if (selectedId === id) selectedId = null;
+  const doomed = new Set([id]);
+  let size;
+  do {
+    size = doomed.size;
+    for (const layer of project.layers) {
+      if (doomed.has(layer.parentId)) doomed.add(layer.id);
+    }
+  } while (doomed.size !== size);
+  project.layers = project.layers.filter(layer => !doomed.has(layer.id));
+  if (doomed.has(selectedId)) selectedId = null;
   changed();
 }
 
+/* Batang waktu: kapan layer muncul dan hilang (detik di timeline). Tanpa `span` layer tampil penuh;
+   audio/video memakai content.start dan panjang sumbernya. */
+
+export const isMedia = layer => layer?.type === 'audio' || layer?.type === 'video';
+const MIN_SPAN = 0.05;
+
+export function getSpan(layer) {
+  const media = isMedia(layer);
+  const offset = media ? layer.content.offset ?? 0 : 0;
+  const start = layer.span?.start ?? (media ? layer.content.start : 0);
+  const natural = media ? layer.content.duration - offset : Infinity;
+  return { start, end: layer.span?.end ?? Math.min(project.duration, start + natural) };
+}
+
+export function isActive(layer, time = currentTime) {
+  const { start, end } = getSpan(layer);
+  return time >= start - 1e-9 && (time < end - 1e-9 || end >= project.duration - 1e-9);
+}
+
+// Aktif hanya bila semua induknya juga aktif.
+export function isLive(layer, time = currentTime) {
+  for (let current = layer; current; current = parentOf(current)) {
+    if (!isActive(current, time)) return false;
+  }
+  return true;
+}
+
+// Batang baru dari tarikan: 'move' (time = awal baru), 'start' (awal baru), 'end' (akhir baru), sudah dibatasi.
+// Untuk audio/video, memotong sisi kiri menggeser offset sumber supaya isi tetap selaras dengan waktunya.
+export function computeSpan(layer, mode, time) {
+  const { start, end } = getSpan(layer);
+  const media = isMedia(layer);
+  const offset = media ? layer.content.offset ?? 0 : 0;
+  const value = snapToFrame(time);
+  const next = { start, end };
+  if (mode === 'move') {
+    next.start = clamp(value, 0, Math.max(0, project.duration - (end - start)));
+    next.end = next.start + end - start;
+  } else if (mode === 'start') {
+    next.start = clamp(value, media ? Math.max(0, start - offset) : 0, end - MIN_SPAN);
+  } else {
+    const natural = media ? start + layer.content.duration - offset : project.duration;
+    next.end = clamp(value, start + MIN_SPAN, Math.min(project.duration, natural));
+  }
+  return { ...next, offset: offset + (media && mode === 'start' ? next.start - start : 0) };
+}
+
+export function applySpan(id, mode, time) {
+  const layer = findLayer(id);
+  if (!layer) return;
+  const { start, end, offset } = computeSpan(layer, mode, time);
+  const media = isMedia(layer);
+  // Layer biasa yang berakhir tepat di akhir proyek tetap mengikuti durasi proyek (end: null).
+  layer.span = { start, end: !media && end >= project.duration - 1e-6 ? null : end };
+  if (media) {
+    const { content } = layer;
+    const length = end - start;
+    content.offset = offset;
+    content.fadeIn = Math.min(content.fadeIn, length);
+    content.fadeOut = Math.min(content.fadeOut, length - content.fadeIn);
+  }
+  changed();
+}
+
+// Potong di playhead: layer jadi dua batang yang bersambung. Mengembalikan galat atau ''.
+export function splitLayer(id) {
+  const layer = findLayer(id);
+  if (!layer) return '';
+  if (layer.type === 'group') return 'Grup tidak bisa dipotong; potong layer di dalamnya.';
+  const { start, end } = getSpan(layer);
+  const at = snapToFrame(currentTime);
+  if (at <= start + MIN_SPAN || at >= end - MIN_SPAN) return 'Taruh playhead di dalam batang layer dulu.';
+  const media = isMedia(layer);
+  const right = structuredClone(layer);
+  right.id = newId();
+  let number = 2;
+  while (project.layers.some(item => item.name === `${layer.name} (${number})`)) number++;
+  right.name = `${layer.name} (${number})`;
+  right.span = { start: at, end: media ? end : layer.span?.end ?? null };
+  layer.span = { start, end: at };
+  if (media) {
+    right.content.offset = (layer.content.offset ?? 0) + at - start;
+    layer.content.fadeOut = 0;
+    right.content.fadeIn = 0;
+  }
+  project.layers.splice(project.layers.indexOf(layer) + 1, 0, right);
+  selectedId = right.id;
+  changed();
+  return '';
+}
+
+/* Grup dan parenting: transform anak ada di ruang lokal induknya. */
+
+export const IDENTITY = [1, 0, 0, 1, 0, 0];
+
+export const multiply = (m, n) => [
+  m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
+  m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
+  m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]
+];
+
+function invert([a, b, c, d, e, f]) {
+  const det = a * d - b * c || 1e-9;
+  return [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det];
+}
+
+const matrixOf = ({ x, y, scaleX, scaleY, rotation }) => {
+  const angle = rotation * Math.PI / 180;
+  const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+  return [cos * scaleX, sin * scaleX, -sin * scaleY, cos * scaleY, x, y];
+};
+
+// Uraikan matriks jadi props; `reference` menjaga tanda skala dan putaran tetap dekat nilai sekarang.
+function decompose([a, b, c, d, e, f], reference) {
+  const scaleX = Math.hypot(a, b);
+  let result = {
+    x: e, y: f, scaleX,
+    scaleY: scaleX ? (a * d - b * c) / scaleX : Math.hypot(c, d),
+    rotation: Math.atan2(b, a) * 180 / Math.PI
+  };
+  if (reference) {
+    if (reference.scaleX < 0) {
+      result = { ...result, scaleX: -result.scaleX, scaleY: -result.scaleY, rotation: result.rotation + 180 };
+    }
+    const turn = (result.rotation - reference.rotation) * Math.PI / 180;
+    result.rotation = reference.rotation + Math.atan2(Math.sin(turn), Math.cos(turn)) * 180 / Math.PI;
+  }
+  return result;
+}
+
+export const getChildren = parentId => project.layers.filter(layer => layer.parentId === parentId);
+
+const parentOf = layer => layer?.parentId ? findLayer(layer.parentId) : null;
+
+export function getRootLayer(layer) {
+  let root = layer;
+  while (parentOf(root)) root = parentOf(root);
+  return root;
+}
+
+// Layer hanya tampil dan bisa disentuh jika semua induknya juga tampil dan tidak terkunci.
+export function isInteractive(layer) {
+  for (let current = layer; current; current = parentOf(current)) {
+    if (!current.visible || current.locked || !isActive(current)) return false;
+  }
+  return true;
+}
+
+function ancestorMatrix(group, time) {
+  const chain = [];
+  for (let current = group; current; current = parentOf(current)) chain.unshift(current);
+  return chain.reduce((matrix, item) => multiply(matrix, matrixOf(getProps(item, time))), IDENTITY);
+}
+
+const parentMatrix = (layer, time) => ancestorMatrix(parentOf(layer), time);
+
+function chainOpacity(group, time) {
+  let opacity = 1;
+  for (let current = group; current; current = parentOf(current)) opacity *= getProps(current, time).opacity;
+  return opacity;
+}
+
+// Props dalam koordinat proyek (induk sudah diperhitungkan); sama dengan getProps untuk layer tanpa induk.
+export function getWorldProps(layer, time = currentTime) {
+  const props = getProps(layer, time);
+  if (!layer.parentId) return props;
+  const world = decompose(multiply(parentMatrix(layer, time), matrixOf(props)));
+  return { ...props, ...world, opacity: props.opacity * chainOpacity(parentOf(layer), time) };
+}
+
+// Ubah perubahan dalam koordinat proyek (x, y, rotation, scaleX/Y) menjadi perubahan props lokal.
+export function worldToLocalProps(layer, changes) {
+  if (!layer.parentId) return changes;
+  const world = { ...getWorldProps(layer), ...changes };
+  const local = decompose(multiply(invert(parentMatrix(layer, currentTime)), matrixOf(world)), getProps(layer));
+  const output = {};
+  if ('x' in changes || 'y' in changes) Object.assign(output, { x: local.x, y: local.y });
+  if ('rotation' in changes) output.rotation = local.rotation;
+  if ('scaleX' in changes || 'scaleY' in changes) Object.assign(output, { scaleX: local.scaleX, scaleY: local.scaleY });
+  return output;
+}
+
+// Pindahkan layer ke induk baru tanpa mengubah tampilan (pada waktu sekarang). Mengembalikan pesan galat atau ''.
+function moveToParent(layer, parentId) {
+  const target = parentId ? findLayer(parentId) : null;
+  if (layer.type === 'audio' || (parentId && target?.type !== 'group')) return 'Induk harus berupa grup.';
+  for (let up = target; up; up = parentOf(up)) {
+    if (up === layer) return 'Grup tidak bisa dimasukkan ke dalam dirinya sendiri.';
+  }
+  if ((layer.parentId ?? null) === (parentId ?? null)) return '';
+
+  const time = currentTime;
+  const transform = multiply(invert(ancestorMatrix(target, time)), parentMatrix(layer, time));
+  const [a, b, c, d, e, f] = transform;
+  const turn = Math.atan2(b, a) * 180 / Math.PI;
+  const animated = key => layer.keyframes[key]?.length;
+  if (Math.abs(a * d - b * c) < 1e-6) return 'Skala grup nol; tidak bisa memindahkan layer.';
+  if ((animated('x') || animated('y')) && Math.abs(turn) > 0.01) {
+    return 'Layer punya keyframe posisi dan grup tujuan berputar; hapus keyframe posisi dulu.';
+  }
+
+  const factor = chainOpacity(parentOf(layer), time) / chainOpacity(target, time);
+  Object.assign(layer.props, decompose(multiply(transform, matrixOf(layer.props)), layer.props));
+  layer.props.opacity = clamp(layer.props.opacity * factor, 0, 1);
+  const scaleX = Math.hypot(a, b);
+  const scaleY = (a * d - b * c) / scaleX;
+  const convert = {
+    x: v => a * v + e, y: v => d * v + f, scaleX: v => v * scaleX, scaleY: v => v * scaleY,
+    rotation: v => v + turn, opacity: v => clamp(v * factor, 0, 1)
+  };
+  for (const [key, apply] of Object.entries(convert)) {
+    for (const frame of layer.keyframes[key] ?? []) frame.v = apply(frame.v);
+  }
+  layer.parentId = parentId ?? null;
+  return '';
+}
+
+export function setParent(id, parentId) {
+  const layer = findLayer(id);
+  if (!layer) return '';
+  const error = moveToParent(layer, parentId);
+  if (!error) changed();
+  return error;
+}
+
+// Memasukkan layer terpilih ke grup baru (urutan tampil tetap); tanpa pilihan: grup kosong.
+export function addGroup() {
+  setTool('select');
+  const layer = getSelectedLayer();
+  if (!layer || layer.type === 'audio') {
+    selectedId = pushLayer('group', 'Grup', {});
+    changed();
+    return;
+  }
+  const { x, y } = layer.props;
+  const group = findLayer(pushLayer('group', 'Grup', {}, { x, y }));
+  project.layers.pop();
+  project.layers.splice(project.layers.indexOf(layer), 0, group);
+  group.parentId = layer.parentId;
+  layer.parentId = group.id;
+  layer.props.x = 0;
+  layer.props.y = 0;
+  for (const frame of layer.keyframes.x ?? []) frame.v -= x;
+  for (const frame of layer.keyframes.y ?? []) frame.v -= y;
+  selectedId = group.id;
+  changed();
+}
+
+// Isi grup dikeluarkan pada posisi dan transform saat ini, lalu grupnya dihapus. Mengembalikan galat atau ''.
+export function ungroup(id) {
+  const group = findLayer(id);
+  if (group?.type !== 'group') return '';
+  const backup = structuredClone(project.layers);
+  for (const child of getChildren(id)) {
+    const error = moveToParent(child, group.parentId);
+    if (error) {
+      project.layers = backup;
+      return error;
+    }
+  }
+  project.layers = project.layers.filter(layer => layer.id !== id);
+  selectedId = null;
+  changed();
+  return '';
+}
+
 // Indeks 0 = layer paling bawah.
-export function moveLayer(id, toIndex) {
-  const fromIndex = project.layers.findIndex(layer => layer.id === id);
-  if (fromIndex < 0) return;
-  const [layer] = project.layers.splice(fromIndex, 1);
-  project.layers.splice(toIndex, 0, layer);
+// Urutan tampilan daftar layer: teratas dulu, isi grup tepat di bawah grupnya.
+export function getLayerTree() {
+  const ids = new Set(project.layers.map(layer => layer.id));
+  const rows = [];
+  const walk = (belongs, depth) => {
+    for (const layer of project.layers.filter(belongs).reverse()) {
+      rows.push({ layer, depth });
+      if (layer.type === 'group' && depth < 50) walk(item => item.parentId === layer.id, depth + 1);
+    }
+  };
+  walk(layer => !layer.parentId || !ids.has(layer.parentId), 0);
+  return rows;
+}
+
+// Atur ulang urutan layer yang bersaudara (satu induk); layer lain tetap di tempatnya.
+// orderedIds: dari paling bawah ke paling atas.
+export function reorderSiblings(parentId, orderedIds) {
+  const slots = project.layers.flatMap((layer, index) => layer.parentId === parentId ? [index] : []);
+  const byId = new Map(project.layers.map(layer => [layer.id, layer]));
+  if (slots.length !== orderedIds.length || orderedIds.some(id => byId.get(id)?.parentId !== parentId)) return;
+  slots.forEach((slot, order) => { project.layers[slot] = byId.get(orderedIds[order]); });
   changed();
 }
 
