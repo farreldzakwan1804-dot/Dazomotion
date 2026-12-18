@@ -3,13 +3,18 @@ import {
   updateProps, updateContent, removeLayer, setPreviewScale,
   getProps, findKeyframe, toggleKeyframes, setPlaying, setProjectSettings,
   getSegment, setEase,
-  getTool, setTool, isPath, getPointIndex, getAngleSnap, toggleAngleSnap,
+  getTool, setTool, isPath, getPointIndex, getAngleSnap, toggleAngleSnap, getPath,
+  getHandleLinked, setHandleLinked,
   setClosed, deletePoint, reversePath, setPointType, setEffect, resetEffects, updateAudio,
-  getViewport, resetViewport, addPathLayers, addGroup, ungroup, setParent, getLayerTree, reorderSiblings,
-  getSpan, applySpan, splitLayer
+  getViewport, resetViewport, addPathLayers, addGroup, ungroup, setParent,
+  getSpan, applySpan, splitLayer, getTime, setTime, getKeyframeTimes, deleteKeyframesAt, clearKeyframes,
+  ANIMATABLE
 } from './state.js';
 import { EFFECTS } from './effects.js';
 import { loadAudio } from './audio.js';
+import {
+  RATIOS, RESOLUTIONS, sizeFor, getSupportedMimeType, exportWebm, cancelExport
+} from './exporter.js';
 import { undo, redo, subscribeHistory } from './history.js';
 import {
   listProjects, createNewProject, openProject, deleteProject, renameProject,
@@ -25,16 +30,7 @@ const MAX_VIDEO_BYTES = 15 * 1024 * 1024;
 const MAX_SVG_BYTES = 5 * 1024 * 1024;
 const SAVE_LABELS = { saved: '✓ Tersimpan', saving: 'Menyimpan…', error: '⚠ Gagal simpan' };
 const FPS_OPTIONS = [12, 15, 24, 25, 30, 60];
-const RATIOS = [['9:16', 9, 16], ['3:4', 3, 4], ['1:1', 1, 1], ['16:9', 16, 9]];
 const SHORT_SIDES = [480, 720, 1080, 1440, 2160];
-
-// Sisi terpendek = resolusi (1080p di 16:9 = 1920×1080); dibulatkan genap agar aman untuk video.
-function sizeFor(ratioWidth, ratioHeight, side) {
-  const even = value => Math.max(16, Math.round(value / 2) * 2);
-  return ratioWidth >= ratioHeight
-    ? { width: even(side * ratioWidth / ratioHeight), height: side }
-    : { width: side, height: even(side * ratioHeight / ratioWidth) };
-}
 
 const NEW_LAYERS = {
   rect: ['shape', 'Kotak', () => ({ shape: 'rect', width: 240, height: 240, fill: '#4f8cff' })],
@@ -54,8 +50,8 @@ const PROP_FIELDS = [
 const byId = id => document.getElementById(id);
 
 let closeSheet;
-let layerListKey = '';
-let reordering = false;
+let keysKey = '';
+let keySyncs = [];
 let propsKey = null;
 let easingOpen = false;
 let propSyncs = [];
@@ -65,12 +61,14 @@ export function initUI() {
   initAddButtons();
   initHistoryButtons();
   initProjectDialog();
+  initExportDialog();
   subscribeSaveStatus(status => {
     const label = byId('save-status');
     label.dataset.status = status;
     label.textContent = SAVE_LABELS[status];
   });
   initPenBar();
+  initDock();
   byId('zoom-reset').addEventListener('click', resetViewport);
   byId('preview-scale').addEventListener('change', event => setPreviewScale(Number(event.target.value)));
   subscribe(render);
@@ -79,9 +77,10 @@ export function initUI() {
 function render() {
   byId('project-name').textContent = `${getProject().name} ▾`;
   byId('zoom-reset').textContent = `${Math.round(getViewport().zoom * 100)}%`;
-  renderLayerList();
+  renderKeys();
   renderProps();
   renderPenBar();
+  renderDock();
 }
 
 function createElement(tag, properties = {}, ...children) {
@@ -90,72 +89,107 @@ function createElement(tag, properties = {}, ...children) {
   return element;
 }
 
-/* Panel layer */
+/* Panel keyframe (kiri): alat yang paling sering dipakai di atas */
 
-function renderLayerList() {
-  if (reordering) return;
-  const { layers } = getProject();
-  const selectedId = getSelectedLayer()?.id;
-  const key = JSON.stringify([selectedId, layers.map(layer => [layer.id, layer.name, layer.parentId, layer.type])]);
-  if (key === layerListKey) return;
-  layerListKey = key;
+const KEY_GROUPS = [
+  { label: 'Posisi', keys: ['x', 'y'] },
+  { label: 'Skala', keys: ['scaleX', 'scaleY'] },
+  { label: 'Rotasi', keys: ['rotation'] },
+  { label: 'Opasitas', keys: ['opacity'] },
+  { label: 'Warna', keys: ['fill'], when: layer => ['shape', 'text'].includes(layer.type) },
+  { label: 'Bentuk', keys: ['path'], when: isPath },
+  ...EFFECTS.map(({ type, label }) => ({
+    label: label.split(' ')[0], keys: [type], when: layer => !['group', 'audio'].includes(layer.type)
+  }))
+];
+const QUICK_EASES = ['ease-in-out', 'ease-out', 'bounce-out', 'elastic-out'];
 
-  if (!layers.length) {
-    byId('layers-body').replaceChildren(createElement('p', { className: 'empty', textContent: 'Belum ada layer.' }));
-    return;
+function renderKeys() {
+  const layer = getSelectedLayer();
+  const key = layer?.id ?? '';
+  if (key !== keysKey) {
+    keysKey = key;
+    keySyncs = [];
+    byId('keys-body').replaceChildren(layer
+      ? buildKeyPanel(layer)
+      : createElement('p', { className: 'empty', textContent: 'Pilih layer di timeline atau kanvas untuk mengatur keyframe-nya.' }));
   }
-  const list = createElement('ul', { className: 'layer-list' });
-  // Layer teratas paling atas; isi grup menjorok di bawah grupnya.
-  for (const { layer, depth } of getLayerTree()) {
-    const grip = createElement('button', { className: 'grip', textContent: '≡', title: 'Seret untuk mengubah urutan' });
-    const name = createElement('button', { className: 'layer-name', textContent: `${layer.type === 'group' ? '▣ ' : ''}${layer.name}` });
-    const row = createElement('li', { className: 'layer-row' }, grip, name);
-    row.dataset.id = layer.id;
-    row.dataset.parent = layer.parentId ?? '';
-    row.style.paddingLeft = `${depth * 18}px`;
-    row.classList.toggle('selected', layer.id === selectedId);
-    name.addEventListener('click', () => selectLayer(layer.id));
-    grip.addEventListener('pointerdown', event => startReorder(event, list, row, layer.id));
-    list.append(row);
-  }
-  byId('layers-body').replaceChildren(list);
+  for (const sync of keySyncs) sync(layer);
 }
 
-function startReorder(event, list, row, layerId) {
-  if (reordering || event.button !== 0) return;
-  reordering = true;
-  row.classList.add('dragging');
-  const middle = element => {
-    const rect = element.getBoundingClientRect();
-    return rect.top + rect.height / 2;
+function buildKeyPanel(layer) {
+  const { id } = layer;
+  const groups = KEY_GROUPS.filter(group => !group.when || group.when(layer));
+  if (!groups.length) {
+    return createElement('p', { className: 'empty', textContent: 'Layer audio tidak punya properti yang bisa dianimasikan.' });
+  }
+  const mainKeys = [...ANIMATABLE, ...(isPath(layer) ? ['path'] : [])];
+  const iconButton = (icon, title) => {
+    const button = createElement('button', { title, ariaLabel: title });
+    button.innerHTML = `<svg class="icon" aria-hidden="true"><use href="#i-${icon}"/></svg>`;
+    return button;
   };
+  const act = (button, action) => button.addEventListener('click', () => {
+    setPlaying(false);
+    action();
+  });
 
-  // Baris lain yang dipindahkan, supaya baris yang diseret tetap di DOM.
-  function onMove(moveEvent) {
-    if (moveEvent.pointerId !== event.pointerId) return;
-    while (row.previousElementSibling && moveEvent.clientY < middle(row.previousElementSibling)) {
-      row.after(row.previousElementSibling);
+  // 1. Paling sering dipakai: keyframe semua properti utama, loncat antar keyframe, easing cepat.
+  const allButton = iconButton('keyframe', 'Keyframe semua properti utama');
+  const prevButton = iconButton('prev', 'Keyframe sebelumnya');
+  const nextButton = iconButton('next', 'Keyframe berikutnya');
+  act(allButton, () => toggleKeyframes(id, mainKeys));
+  act(prevButton, () => setTime([...getKeyframeTimes(getSelectedLayer())].reverse().find(time => time < getTime() - 1e-6)));
+  act(nextButton, () => setTime(getKeyframeTimes(getSelectedLayer()).find(time => time > getTime() + 1e-6)));
+  const easeButtons = QUICK_EASES.map(name => {
+    const button = createElement('button', { textContent: name, title: `Easing ${name} untuk segmen aktif` });
+    act(button, () => setEase(id, getSegment(getSelectedLayer()).start, name));
+    return [name, button];
+  });
+  const quick = createElement('div', { className: 'key-quick' }, allButton, prevButton, nextButton,
+    ...easeButtons.map(([, button]) => button));
+
+  // 2. Keyframe per properti.
+  const toggles = groups.map(group => {
+    const button = createElement('button', { textContent: group.label, title: `Keyframe ${group.label.toLowerCase()} di waktu ini` });
+    act(button, () => toggleKeyframes(id, group.keys));
+    return { group, button };
+  });
+  const grid = createElement('div', { className: 'key-grid' }, ...toggles.map(({ button }) => button));
+
+  // 3. Lanjutan.
+  const deleteHere = createElement('button', { textContent: 'Hapus keyframe di waktu ini' });
+  const clearAll = createElement('button', { textContent: 'Hapus semua keyframe layer ini' });
+  act(deleteHere, () => deleteKeyframesAt(id));
+  act(clearAll, () => clearKeyframes(id));
+
+  keySyncs.push(current => {
+    const keyed = keys => keys.every(name => findKeyframe(current, name));
+    const times = getKeyframeTimes(current);
+    allButton.classList.toggle('keyed', keyed(mainKeys));
+    prevButton.disabled = !times.some(time => time < getTime() - 1e-6);
+    nextButton.disabled = !times.some(time => time > getTime() + 1e-6);
+    const segment = getSegment(current);
+    for (const [name, button] of easeButtons) {
+      button.disabled = !segment;
+      button.classList.toggle('active', segment?.frame.ease === name);
     }
-    while (row.nextElementSibling && moveEvent.clientY > middle(row.nextElementSibling)) {
-      row.before(row.nextElementSibling);
+    for (const { group, button } of toggles) {
+      const on = keyed(group.keys);
+      button.textContent = `${on ? '◆' : '◇'} ${group.label}`;
+      button.classList.toggle('keyed', on);
+      button.classList.toggle('animated', group.keys.some(name => current.keyframes[name]?.length));
     }
-  }
+    deleteHere.disabled = !Object.keys(current.keyframes).some(name => findKeyframe(current, name));
+    clearAll.disabled = !Object.values(current.keyframes).some(frames => frames.length);
+  });
 
-  function onEnd(endEvent) {
-    if (endEvent.pointerId !== event.pointerId) return;
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', onEnd);
-    window.removeEventListener('pointercancel', onEnd);
-    // Urutan layer sejajar dibaca dari posisi baris; di data, urutan dari bawah ke atas.
-    const siblings = [...list.children].filter(item => item.dataset.parent === row.dataset.parent);
-    reordering = false;
-    layerListKey = '';
-    reorderSiblings(row.dataset.parent || null, siblings.map(item => item.dataset.id).reverse());
-  }
-
-  window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', onEnd);
-  window.addEventListener('pointercancel', onEnd);
+  return createElement('div', {},
+    quick,
+    createElement('h3', { className: 'form-heading', textContent: 'Per properti' }), grid,
+    buildEaseEditor(id, keySyncs),
+    createElement('h3', { className: 'form-heading', textContent: 'Lanjutan' }),
+    createElement('div', { className: 'key-actions' }, deleteHere, clearAll));
 }
 
 function initAddButtons() {
@@ -163,7 +197,8 @@ function initAddButtons() {
   for (const button of document.querySelectorAll('[data-add]')) {
     button.addEventListener('click', () => {
       if (button.dataset.add === 'pen') {
-        selectLayer(null);
+        // Path terpilih = ubah bentuknya; selain itu mulai path baru.
+        if (!isPath(getSelectedLayer())) selectLayer(null);
         setTool('pen');
         closeSheet();
         return;
@@ -392,7 +427,7 @@ function buildProjectForm() {
 
 function buildLayerForm(layer) {
   const { id, type } = layer;
-  const form = createElement('div', {}, buildEaseEditor(id));
+  const form = createElement('div');
 
   // Input yang sedang diketik tidak ditimpa.
   function addField(label, input, read, write) {
@@ -452,14 +487,6 @@ function buildLayerForm(layer) {
       });
     timeField('Muncul (dtk)', 'start');
     timeField('Hilang (dtk)', 'end');
-    if (type === 'group') return;
-    const splitButton = createElement('button', { className: 'wide-button', textContent: '✂ Potong di playhead' });
-    splitButton.addEventListener('click', () => {
-      setPlaying(false);
-      const error = splitLayer(id);
-      if (error) alert(error);
-    });
-    form.append(splitButton);
   }
 
   // Pilihan induk: grup lain yang bukan diri sendiri atau turunannya.
@@ -490,7 +517,7 @@ function buildLayerForm(layer) {
   }
 
   function addPathFields() {
-    const editButton = createElement('button', { className: 'wide-button', textContent: 'Edit titik' });
+    const editButton = createElement('button', { className: 'wide-button', textContent: 'Lanjut gambar (pen)' });
     editButton.addEventListener('click', () => {
       setTool('pen');
       closeSheet();
@@ -528,9 +555,6 @@ function buildLayerForm(layer) {
   if (type === 'audio') {
     addAudioFields();
     addTimingFields();
-    const removeButton = createElement('button', { className: 'danger', textContent: 'Hapus layer' });
-    removeButton.addEventListener('click', () => removeLayer(id));
-    form.append(removeButton);
     return form;
   }
 
@@ -566,18 +590,7 @@ function buildLayerForm(layer) {
     addKeyButton(field, key, label);
   }
 
-  if (type === 'group') {
-    const ungroupButton = createElement('button', { className: 'wide-button', textContent: 'Bubarkan grup' });
-    ungroupButton.addEventListener('click', () => {
-      const error = ungroup(id);
-      if (error) alert(error);
-    });
-    form.append(ungroupButton);
-    const removeGroup = createElement('button', { className: 'danger', textContent: 'Hapus grup dan isinya' });
-    removeGroup.addEventListener('click', () => removeLayer(id));
-    form.append(removeGroup);
-    return form;
-  }
+  if (type === 'group') return form;
 
   form.append(createElement('h3', { className: 'form-heading', textContent: 'Efek' }));
   for (const { type: effect, label, min, max, step } of EFFECTS) {
@@ -589,10 +602,6 @@ function buildLayerForm(layer) {
   const resetButton = createElement('button', { className: 'wide-button', textContent: 'Reset efek' });
   resetButton.addEventListener('click', () => resetEffects(id));
   form.append(resetButton);
-
-  const deleteButton = createElement('button', { className: 'danger', textContent: 'Hapus layer' });
-  deleteButton.addEventListener('click', () => removeLayer(id));
-  form.append(deleteButton);
   return form;
 }
 
@@ -611,6 +620,97 @@ function initHistoryButtons() {
     buttons.undo.disabled = !canUndo;
     buttons.redo.disabled = !canRedo;
   });
+}
+
+function initExportDialog() {
+  const dialog = byId('export-dialog');
+  const ratioSelect = byId('export-ratio');
+  const sizeSelect = byId('export-size');
+  const startButton = byId('export-start');
+  const saveLink = byId('export-save');
+  const progress = byId('export-progress');
+  const message = byId('export-message');
+  const info = byId('export-info');
+  let running = false;
+  let savedUrl = null;
+
+  ratioSelect.replaceChildren(...RATIOS.map(([text]) => createElement('option', { value: text, textContent: text })));
+  sizeSelect.replaceChildren(...RESOLUTIONS.map(side => createElement('option', { value: side, textContent: `${side}p` })));
+  sizeSelect.value = 720;
+
+  const chosenSize = () => {
+    const [, ratioWidth, ratioHeight] = RATIOS.find(([text]) => text === ratioSelect.value);
+    return sizeFor(ratioWidth, ratioHeight, Number(sizeSelect.value));
+  };
+  const updateInfo = () => {
+    const { width, height } = chosenSize();
+    const { duration, fps } = getProject();
+    info.textContent = `${width}×${height}, ${fps} fps, ${duration.toFixed(1)} dtk`;
+  };
+  const clearResult = () => {
+    if (savedUrl) URL.revokeObjectURL(savedUrl);
+    savedUrl = null;
+    saveLink.hidden = true;
+    message.textContent = '';
+  };
+
+  byId('export-video').addEventListener('click', () => {
+    setPlaying(false);
+    const { width, height } = getProject();
+    const closest = RATIOS.reduce((best, item) => Math.abs(Math.log(item[1] / item[2] / (width / height))) < Math.abs(Math.log(best[1] / best[2] / (width / height))) ? item : best);
+    ratioSelect.value = closest[0];
+    clearResult();
+    progress.hidden = true;
+    startButton.disabled = !getSupportedMimeType();
+    if (startButton.disabled) message.textContent = 'Browser ini belum mendukung ekspor WebM. Coba Chrome, Edge, atau Firefox.';
+    updateInfo();
+    dialog.showModal();
+  });
+  ratioSelect.addEventListener('change', updateInfo);
+  sizeSelect.addEventListener('change', updateInfo);
+
+  startButton.addEventListener('click', async () => {
+    if (running) {
+      cancelExport();
+      return;
+    }
+    clearResult();
+    running = true;
+    startButton.textContent = 'Batal';
+    for (const control of [ratioSelect, sizeSelect]) control.disabled = true;
+    progress.hidden = false;
+    progress.value = 0;
+    message.textContent = 'Merekam secara real-time; biarkan tab ini terbuka.';
+    try {
+      const { width, height } = chosenSize();
+      const result = await exportWebm({ width, height, onProgress: value => { progress.value = value; } });
+      if (!result) {
+        message.textContent = 'Ekspor dibatalkan.';
+      } else {
+        savedUrl = URL.createObjectURL(result.blob);
+        saveLink.href = savedUrl;
+        saveLink.download = `${getProject().name.replace(/[\\/:*?"<>|]+/g, '_') || 'video'}.webm`;
+        saveLink.hidden = false;
+        const size = (result.blob.size / 1048576).toFixed(1);
+        message.textContent = `Selesai (${size} MB).${result.fixed ? '' : ' Durasi belum ditulis di metadata (pustaka belum bisa dimuat); file tetap bisa diputar.'}`;
+      }
+    } catch (error) {
+      console.error(error);
+      message.textContent = `Gagal: ${error.message}`;
+    } finally {
+      running = false;
+      startButton.textContent = 'Mulai ekspor';
+      for (const control of [ratioSelect, sizeSelect]) control.disabled = false;
+      progress.hidden = true;
+    }
+  });
+
+  // Menutup dialog (✕ atau Esc) saat merekam = membatalkan ekspor.
+  dialog.addEventListener('close', () => {
+    if (running) cancelExport();
+    clearResult();
+  });
+  byId('close-export').addEventListener('click', () => dialog.close());
 }
 
 function initProjectDialog() {
@@ -680,14 +780,76 @@ function initProjectDialog() {
 
 /* Bilah pen tool */
 
+// Dock ikon di depan kanvas: alat, tambah layer, dan aksi untuk layer terpilih.
+function initDock() {
+  const selected = () => getSelectedLayer();
+  const actions = {
+    split: () => {
+      setPlaying(false);
+      const error = splitLayer(selected().id);
+      if (error) alert(error);
+    },
+    'trim-start': () => {
+      setPlaying(false);
+      applySpan(selected().id, 'start', getTime());
+    },
+    'trim-end': () => {
+      setPlaying(false);
+      applySpan(selected().id, 'end', getTime());
+    },
+    ungroup: () => {
+      const layer = selected();
+      const error = layer.type === 'group' ? ungroup(layer.id) : setParent(layer.id, null);
+      if (error) alert(error);
+    },
+    delete: () => removeLayer(selected().id)
+  };
+  byId('dock').querySelector('[data-tool="select"]').addEventListener('click', () => setTool('select'));
+  for (const button of document.querySelectorAll('#dock [data-action]')) {
+    button.addEventListener('click', actions[button.dataset.action]);
+  }
+}
+
+function renderDock() {
+  const dock = byId('dock');
+  const layer = getSelectedLayer();
+  const tool = getTool();
+  dock.querySelector('[data-tool="select"]').setAttribute('aria-pressed', tool === 'select');
+  dock.querySelector('[data-add="pen"]').setAttribute('aria-pressed', tool === 'pen');
+
+  const { start, end } = layer ? getSpan(layer) : { start: 0, end: 0 };
+  const inside = Boolean(layer) && getTime() > start + 0.05 && getTime() < end - 0.05;
+  const set = (action, disabled, title) => {
+    const button = dock.querySelector(`[data-action="${action}"]`);
+    button.disabled = disabled;
+    if (title) button.title = button.ariaLabel = title;
+  };
+  set('split', !inside || layer.type === 'group');
+  set('trim-start', !inside);
+  set('trim-end', !inside);
+  set('ungroup', !layer || (layer.type !== 'group' && !layer.parentId),
+    layer?.type === 'group' ? 'Bubarkan grup' : 'Lepas dari grup');
+  set('delete', !layer, layer?.type === 'group' ? 'Hapus grup dan isinya' : 'Hapus layer');
+}
+
 function initPenBar() {
   const id = () => getSelectedLayer()?.id;
   const actions = {
     done: () => setTool('select'),
+    new: () => {
+      selectLayer(null);
+      setTool('pen');
+    },
     close: () => setClosed(id(), !getSelectedLayer().content.closed),
-    smooth: () => setPointType(id(), 'smooth'),
+    link: () => {
+      const layer = getSelectedLayer();
+      const index = getPointIndex();
+      const point = isPath(layer) && index !== null ? getPath(layer).points[index] : null;
+      const next = !(point ? point.smooth : getHandleLinked());
+      setHandleLinked(next);
+      if (point) setPointType(layer.id, next ? 'smooth' : 'split');
+    },
     corner: () => setPointType(id(), 'corner'),
-    split: () => setPointType(id(), 'split'),
     delete: () => deletePoint(id()),
     reverse: () => reversePath(id()),
     snap: toggleAngleSnap,
@@ -703,24 +865,36 @@ function initPenBar() {
 
 function renderPenBar() {
   const bar = byId('pen-bar');
-  bar.hidden = getTool() !== 'pen';
-  if (bar.hidden) return;
   const layer = getSelectedLayer();
+  // Bilah ini tampil di mode pen dan juga saat sebuah path terpilih (edit langsung).
+  bar.hidden = getTool() !== 'pen' && !isPath(layer);
+  if (bar.hidden) return;
   const content = isPath(layer) ? layer.content : null;
   const hasPoint = Boolean(content) && getPointIndex() !== null;
   for (const button of bar.querySelectorAll('[data-pen]')) {
     const action = button.dataset.pen;
-    if (['smooth', 'corner', 'split', 'delete'].includes(action)) button.disabled = !hasPoint;
+    if (action === 'done' || action === 'new') button.hidden = getTool() !== 'pen';
+    if (['corner', 'delete'].includes(action)) button.disabled = !hasPoint;
+    if (action === 'link') {
+      const linked = hasPoint ? Boolean(getPath(layer).points[getPointIndex()]?.smooth) : getHandleLinked();
+      button.setAttribute('aria-pressed', linked);
+      button.querySelector('use').setAttribute('href', linked ? '#i-link' : '#i-unlink');
+      button.title = button.ariaLabel = linked
+        ? 'Gagang barengan: kedua sisi bergerak bersama (klik untuk memisah)'
+        : 'Gagang terpisah: tiap sisi bebas (klik untuk menyatukan)';
+    }
     if (action === 'reverse') button.disabled = !content;
     if (action === 'close') {
       button.disabled = !content || content.points.length < 2;
-      button.textContent = content?.closed ? 'Buka' : 'Tutup';
+      button.setAttribute('aria-pressed', Boolean(content?.closed));
+      button.title = button.ariaLabel = content?.closed ? 'Buka path' : 'Tutup path';
     }
     if (action === 'snap') button.setAttribute('aria-pressed', getAngleSnap());
     if (action === 'keyframe') {
       button.disabled = !content;
       const onKey = Boolean(layer && findKeyframe(layer, 'path'));
-      button.textContent = onKey ? '◆ Key' : '◇ Key';
+      button.classList.toggle('keyed', onKey);
+      button.title = button.ariaLabel = onKey ? 'Hapus keyframe bentuk' : 'Keyframe bentuk path';
       button.classList.toggle('animated', Boolean(layer?.keyframes.path));
     }
   }
@@ -729,7 +903,7 @@ function renderPenBar() {
 /* Editor easing */
 
 // Kurva 0..1 digambar di kotak SVG: x 0..200, y 150 (nilai 0) sampai 50 (nilai 1).
-function buildEaseEditor(id) {
+function buildEaseEditor(id, syncs) {
   const summary = createElement('summary');
   const presetButtons = EASE_NAMES.map(name => {
     const button = createElement('button', { textContent: name });
@@ -760,7 +934,7 @@ function buildEaseEditor(id) {
 
   const toSvg = (x, y) => [x * 200, 150 - y * 100];
 
-  propSyncs.push(current => {
+  syncs.push(current => {
     const segment = getSegment(current);
     hint.hidden = Boolean(segment);
     body.hidden = !segment;

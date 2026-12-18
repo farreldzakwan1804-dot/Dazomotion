@@ -3,7 +3,7 @@ import {
   getTool, setTool, isPath, getPointIndex, getAngleSnap, selectPoint,
   startPath, appendPoint, setPoint, insertPoint, deletePoint, setClosed,
   getViewport, setViewport, clampZoom, getPath, getWorldProps, getChildren, getRootLayer, isInteractive,
-  worldToLocalProps
+  worldToLocalProps, getHandleLinked, cyclePointType
 } from './state.js';
 import { undo, redo } from './history.js';
 import {
@@ -115,16 +115,8 @@ function snapAngle(x, y, enabled) {
   return { x: Math.cos(angle) * length, y: Math.sin(angle) * length };
 }
 
-// Menentukan aksi dari posisi ketukan. Mengembalikan data drag, atau null.
-function penDown(point, snap) {
-  const layer = editablePath();
-  const view = getView();
-  const startNew = () => {
-    startPath((point.x - view.x) / view.fit, (point.y - view.y) / view.fit);
-    return { mode: 'create', id: getSelectedLayer().id, index: 0 };
-  };
-  if (!layer) return startNew();
-
+// Titik jangkar atau gagang path yang terkena ketukan (dipakai pen tool dan edit langsung saat path terpilih).
+function pointHit(layer, point, allowClose) {
   const { points, closed } = getPath(layer);
   const selected = getPointIndex();
   const toStage = (anchor, dx = 0, dy = 0) => localToStage(layer, anchor.x + dx, anchor.y + dy);
@@ -145,19 +137,43 @@ function penDown(point, snap) {
 
   const distances = points.map(anchor => distance(point, toStage(anchor)));
   const nearest = distances.indexOf(Math.min(...distances));
-  if (distances[nearest] <= HANDLE_RADIUS) {
-    const canClose = !closed && nearest === 0 && points.length > 1 && selected === points.length - 1;
-    selectPoint(nearest);
-    return { mode: 'anchor', id: layer.id, index: nearest, canClose, origin: { ...points[nearest] } };
-  }
+  if (distances[nearest] > HANDLE_RADIUS) return null;
+  const canClose = allowClose && !closed && nearest === 0 && points.length > 1 && selected === points.length - 1;
+  selectPoint(nearest);
+  return { mode: 'anchor', id: layer.id, index: nearest, canClose, origin: { ...points[nearest] } };
+}
 
+// Menentukan aksi dari posisi ketukan. Mengembalikan data drag, atau null.
+function penDown(point, snap) {
+  const layer = editablePath();
+  const view = getView();
+  const startNew = () => {
+    startPath((point.x - view.x) / view.fit, (point.y - view.y) / view.fit);
+    return { mode: 'create', id: getSelectedLayer().id, index: 0 };
+  };
+  // Mengetuk path lain saat pen aktif = berpindah mengedit path itu, bukan menggambar baru.
+  const switchPath = () => {
+    const other = hitLayer(point);
+    if (!isPath(other) || other.id === layer?.id) return false;
+    selectLayer(other.id);
+    setTool('pen');
+    return true;
+  };
+  if (!layer) return switchPath() ? null : startNew();
+
+  const hit = pointHit(layer, point, true);
+  if (hit) return hit;
+
+  const { points, closed } = getPath(layer);
+  const selected = getPointIndex();
   const segment = nearestOnPath(layer, point);
   if (segment.distance <= SEGMENT_HIT) {
     insertPoint(layer.id, segment.index, segment.t);
     const index = getPointIndex();
-    return { mode: 'anchor', id: layer.id, index, origin: { ...getPath(layer).points[index] } };
+    return { mode: 'anchor', id: layer.id, index, inserted: true, origin: { ...getPath(layer).points[index] } };
   }
 
+  if (switchPath()) return null;
   if (closed) {
     if (selected === null) return startNew();
     selectPoint(null);
@@ -187,7 +203,8 @@ function penMove(drag, point, event) {
 
   const { x, y } = snapAngle(local.x - target.x, local.y - target.y, snap);
   if (drag.mode === 'create') {
-    setPoint(drag.id, drag.index, { outX: x, outY: y, inX: -x, inY: -y, smooth: true });
+    // Gagang awal selalu simetris; mode barengan/terpisah menentukan apakah keduanya terus berpasangan.
+    setPoint(drag.id, drag.index, { outX: x, outY: y, inX: -x, inY: -y, smooth: getHandleLinked() });
     return;
   }
 
@@ -204,7 +221,9 @@ function penMove(drag, point, event) {
 }
 
 function penUp(drag) {
-  if (drag.canClose && !drag.moved) setClosed(drag.id, true);
+  if (drag.moved) return;
+  if (drag.canClose) setClosed(drag.id, true);
+  else if (drag.cycle) cyclePointType(drag.id);
 }
 
 function penKey(event) {
@@ -232,7 +251,8 @@ function initShortcuts() {
     if (!(event.ctrlKey || event.metaKey)) {
       if (event.key.toLowerCase() === 'p') setTool(getTool() === 'pen' ? 'select' : 'pen');
       // Enter/Spasi pada tombol tetap menekan tombol itu.
-      else if (getTool() === 'pen' && !(event.key === 'Enter' && event.target.closest('button'))) penKey(event);
+      else if ((getTool() === 'pen' || (editablePath() && getPointIndex() !== null))
+        && !(event.key === 'Enter' && event.target.closest('button'))) penKey(event);
       return;
     }
     const key = event.key.toLowerCase();
@@ -246,6 +266,7 @@ function initShortcuts() {
 export function initInteraction(stage) {
   initShortcuts();
   let drag = null;
+  let lastTap = null;
 
   const stagePoint = event => {
     const rect = stage.getBoundingClientRect();
@@ -353,15 +374,42 @@ export function initInteraction(stage) {
     if (gesture || panning || drag || event.button !== 0 || event.target.closest('#pen-bar')) return;
     setPlaying(false);
     const point = stagePoint(event);
+    // Ketuk dua kali: pada titik = ganti jenis titik; pada garis path terpilih = tambah titik.
+    const now = performance.now();
+    const doubleTap = Boolean(lastTap) && now - lastTap.time < 350 && distance(point, lastTap) < 14;
+    lastTap = { time: now, x: point.x, y: point.y };
     if (getTool() === 'pen') {
       const action = penDown(point, event.shiftKey || getAngleSnap());
       if (!action) return;
-      drag = { ...action, pen: true, pointerId: event.pointerId, start: point, moved: false };
+      drag = {
+        ...action, pen: true, cycle: doubleTap && action.mode === 'anchor' && !action.inserted,
+        pointerId: event.pointerId, start: point, moved: false
+      };
       stage.setPointerCapture(event.pointerId);
       return;
     }
     let layer = getSelectedLayer();
-    let mode = hitHandle(layer, point);
+    // Path terpilih: titik dan gagangnya bisa langsung digeser.
+    const editable = editablePath();
+    if (editable && layer === editable) {
+      let action = pointHit(editable, point, false);
+      const segment = action ? null : nearestOnPath(editable, point);
+      if (segment && doubleTap && segment.distance <= SEGMENT_HIT) {
+        insertPoint(editable.id, segment.index, segment.t);
+        const index = getPointIndex();
+        action = { mode: 'anchor', id: editable.id, index, inserted: true, origin: { ...getPath(editable).points[index] } };
+      }
+      if (action) {
+        drag = {
+          ...action, pen: true, cycle: doubleTap && action.mode === 'anchor' && !action.inserted,
+          pointerId: event.pointerId, start: point, moved: false
+        };
+        stage.setPointerCapture(event.pointerId);
+        return;
+      }
+    }
+    // Path tidak memakai kotak ukuran; bentuknya diubah lewat titik.
+    let mode = isPath(layer) ? null : hitHandle(layer, point);
     if (!mode) {
       // Layer terpilih diutamakan, supaya menggeser tidak pindah ke layer lain yang menumpuk.
       layer = isHit(layer, point) ? layer : hitLayer(point);
@@ -384,7 +432,8 @@ export function initInteraction(stage) {
         stage.style.cursor = 'crosshair';
         setHover(event.pointerType === 'mouse' ? point : null);
       } else if (event.pointerType === 'mouse') {
-        const handle = hitHandle(getSelectedLayer(), point);
+        const selected = getSelectedLayer();
+        const handle = isPath(selected) ? null : hitHandle(selected, point);
         const cursors = { rotate: 'grab', resize: 'nwse-resize' };
         stage.style.cursor = cursors[handle] ?? (hitLayer(point) ? 'move' : 'default');
       }
@@ -410,8 +459,4 @@ export function initInteraction(stage) {
   stage.addEventListener('pointerup', endDrag);
   stage.addEventListener('pointercancel', endDrag);
   stage.addEventListener('pointerleave', () => setHover(null));
-  // Klik/ketuk ganda pada path membuka edit titik.
-  stage.addEventListener('dblclick', event => {
-    if (getTool() === 'select' && isPath(hitLayer(stagePoint(event)))) setTool('pen');
-  });
 }

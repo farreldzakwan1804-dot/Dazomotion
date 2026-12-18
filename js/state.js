@@ -14,6 +14,7 @@ let tool = 'select';
 let pointIndex = null;
 let angleSnap = false;
 let viewport = { zoom: 1, panX: 0, panY: 0 };
+let handleLinked = true;
 
 export function createProject(name = 'Proyek Baru') {
   return { version: 1, name, width: 1280, height: 720, fps: 30, duration: 5, background: '#ffffff', layers: [] };
@@ -67,6 +68,7 @@ const snapToFrame = time => clamp(Math.round(time * project.fps) / project.fps, 
 export function subscribe(listener) {
   listeners.add(listener);
   listener();
+  return () => listeners.delete(listener);
 }
 
 export function getProject() {
@@ -129,7 +131,7 @@ export function setPlaying(value) {
   notify();
 }
 
-export const clampZoom = zoom => clamp(zoom, 0.1, 8);
+export const clampZoom = zoom => clamp(zoom, 0.1, 30);
 
 // Zoom dan geser kanvas hanya tampilan, bukan data proyek (tidak masuk undo).
 export function getViewport() {
@@ -170,6 +172,7 @@ export function selectLayer(id) {
   if (id === selectedId) return;
   setTool('select');
   selectedId = id;
+  pointIndex = null;
   notify();
 }
 
@@ -273,6 +276,37 @@ export function updateProps(id, changes) {
 }
 
 // Jika semua kunci sudah punya keyframe di waktu ini: hapus. Jika belum: tambah.
+// Waktu semua keyframe layer (unik, terurut) di dalam durasi proyek.
+export function getKeyframeTimes(layer) {
+  const times = Object.values(layer.keyframes).flatMap(frames => frames.map(frame => frame.t));
+  return [...new Set(times)].filter(time => time <= project.duration).sort((a, b) => a - b);
+}
+
+// Hapus keyframe semua properti di waktu sekarang.
+export function deleteKeyframesAt(id) {
+  const layer = findLayer(id);
+  if (!layer) return;
+  for (const key of Object.keys(layer.keyframes)) {
+    if (findKeyframe(layer, key)) deleteKeyframe(layer, key);
+  }
+  changed();
+}
+
+// Hapus semua keyframe; nilai pada waktu sekarang menjadi nilai tetap.
+export function clearKeyframes(id) {
+  const layer = findLayer(id);
+  if (!layer) return;
+  const props = getProps(layer);
+  for (const key of Object.keys(layer.keyframes)) {
+    if (key === 'fill') layer.content.fill = props.fill;
+    else if (key === 'path') layer.content.points = copyValue(props.path);
+    else if (isEffect(key)) layer.effects = withEffect(layer.effects, key, props[key]);
+    else layer.props[key] = props[key];
+  }
+  layer.keyframes = {};
+  changed();
+}
+
 export function toggleKeyframes(id, keys) {
   const layer = findLayer(id);
   if (!layer) return;
@@ -667,14 +701,19 @@ export function getLayerTree() {
   return rows;
 }
 
-// Atur ulang urutan layer yang bersaudara (satu induk); layer lain tetap di tempatnya.
-// orderedIds: dari paling bawah ke paling atas.
-export function reorderSiblings(parentId, orderedIds) {
-  const slots = project.layers.flatMap((layer, index) => layer.parentId === parentId ? [index] : []);
-  const byId = new Map(project.layers.map(layer => [layer.id, layer]));
-  if (slots.length !== orderedIds.length || orderedIds.some(id => byId.get(id)?.parentId !== parentId)) return;
-  slots.forEach((slot, order) => { project.layers[slot] = byId.get(orderedIds[order]); });
+// Seret-lepas di daftar layer: 'above'/'below' = jadi saudara target (tampil di atas/bawahnya),
+// 'into' = masuk ke grup target. Tampilan tidak berubah. Mengembalikan galat atau ''.
+export function moveLayerTo(id, targetId, where) {
+  const layer = findLayer(id);
+  const target = findLayer(targetId);
+  if (!layer || !target || layer === target) return '';
+  const error = moveToParent(layer, where === 'into' ? target.id : target.parentId ?? null);
+  if (error) return error;
+  project.layers.splice(project.layers.indexOf(layer), 1);
+  if (where === 'into') project.layers.push(layer);
+  else project.layers.splice(project.layers.indexOf(target) + (where === 'above' ? 1 : 0), 0, layer);
   changed();
+  return '';
 }
 
 /* Pen tool */
@@ -707,6 +746,15 @@ export function setTool(next) {
     playing = false;
     if (!isPath(findLayer(selectedId))) selectedId = null;
   }
+  notify();
+}
+
+// Gagang kurva: barengan (satu sisi ikut bergerak, titik halus) atau terpisah (tiap sisi bebas).
+// Pilihan ini jadi bawaan untuk titik baru dan berlaku ke titik yang sedang dipilih.
+export const getHandleLinked = () => handleLinked;
+
+export function setHandleLinked(value) {
+  handleLinked = value;
   notify();
 }
 
@@ -874,6 +922,16 @@ export function deletePoint(id) {
   if (content.points.length < 2) content.closed = false;
   pointIndex = Math.max(0, pointIndex - 1);
   changed();
+}
+
+// Klik dua kali pada titik: tanpa gagang -> gagang barengan (titik bulat) -> gagang terpisah (titik kotak) -> tanpa gagang.
+export function cyclePointType(id) {
+  const layer = pathLayer(id);
+  if (!layer || pointIndex === null) return;
+  const point = getPath(layer).points[pointIndex];
+  if (!point) return;
+  const hasHandles = Boolean(point.inX || point.inY || point.outX || point.outY);
+  setPointType(id, !hasHandles ? 'smooth' : (point.smooth ? 'split' : 'corner'));
 }
 
 export function setClosed(id, closed) {

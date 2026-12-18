@@ -11,12 +11,46 @@
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="i-select" viewBox="0 0 24 24"><path d="M6 3l12 8-5 1.5L10.5 18z"/></symbol>
+      <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19z M14 6l4 4"/></symbol>
+      <symbol id="i-rect" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1.5"/></symbol>
+      <symbol id="i-ellipse" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="9" ry="6.5"/></symbol>
+      <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6V5h14v1 M12 5v14 M9 19h6"/></symbol>
+      <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M3 17l5-5 4 4 3-3 6 6"/></symbol>
+      <symbol id="i-svg" viewBox="0 0 24 24"><circle cx="5.5" cy="18.5" r="2"/><circle cx="18.5" cy="5.5" r="2"/><path d="M7.5 18.5C16 18.5 8 5.5 16.5 5.5"/></symbol>
+      <symbol id="i-audio" viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6l-5 4z M16 9a4 4 0 010 6 M18.5 6.5a8 8 0 010 11"/></symbol>
+      <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="M15 10l6-3v10l-6-3"/></symbol>
+      <symbol id="i-group" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 2"/><rect x="8" y="8" width="8" height="8" rx="1"/></symbol>
+      <symbol id="i-ungroup" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></symbol>
+      <symbol id="i-split" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M8 7.5L20 18 M8 16.5L20 6"/></symbol>
+      <symbol id="i-trim-start" viewBox="0 0 24 24"><path d="M4 5v14 M8 12h12 M12 8l-4 4 4 4"/></symbol>
+      <symbol id="i-trim-end" viewBox="0 0 24 24"><path d="M20 5v14 M16 12H4 M12 8l4 4-4 4"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v6 M14 11v6"/></symbol>
+      <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 4v11 M7 11l5 5 5-5 M4 20h16"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14 M5 12h14"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
+      <symbol id="i-close-path" viewBox="0 0 24 24"><path d="M6 18L12 5l6 13z"/></symbol>
+      <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1 M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></symbol>
+      <symbol id="i-unlink" viewBox="0 0 24 24"><path d="M18.8 12.3l1.7-1.7a5 5 0 00-7.1-7.1l-1.7 1.7 M5.2 11.7l-1.7 1.7a5 5 0 007.1 7.1l1.7-1.7 M8 2v3 M2 8h3 M16 22v-3 M22 16h-3"/></symbol>
+      <symbol id="i-corner" viewBox="0 0 24 24"><path d="M4 18L12 6l8 12"/></symbol>
+      <symbol id="i-delete-point" viewBox="0 0 24 24"><path d="M7 7l10 10 M17 7L7 17"/></symbol>
+      <symbol id="i-reverse" viewBox="0 0 24 24"><path d="M4 8h14l-3-3 M20 16H6l3 3"/></symbol>
+      <symbol id="i-angle" viewBox="0 0 24 24"><path d="M4 19h16 M4 19L16 7 M10 19a6 6 0 00-1.7-4"/></symbol>
+      <symbol id="i-grip" viewBox="0 0 24 24"><path d="M9 6h.01 M15 6h.01 M9 12h.01 M15 12h.01 M9 18h.01 M15 18h.01"/></symbol>
+      <symbol id="i-prev" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+      <symbol id="i-keyframe" viewBox="0 0 24 24"><path d="M12 4l8 8-8 8-8-8z"/></symbol>
+    </defs>
+  </svg>
   <div id="app">
     <header id="topbar">
       <button id="project-name" title="Daftar proyek"></button>
       <button id="undo" title="Urungkan (Ctrl+Z)" aria-label="Urungkan">↶</button>
       <button id="redo" title="Ulangi (Ctrl+Y)" aria-label="Ulangi">↷</button>
       <span id="save-status" role="status" aria-live="polite"></span>
+      <button id="export-video" title="Ekspor video WebM" aria-label="Ekspor video"><svg class="icon" aria-hidden="true"><use href="#i-export"/></svg></button>
       <button id="zoom-reset" title="Zoom kanvas (klik untuk pas layar)" aria-label="Reset zoom">100%</button>
       <select id="preview-scale" aria-label="Skala pratinjau" title="Skala pratinjau">
         <option value="1">100%</option>
@@ -24,39 +58,47 @@
         <option value="0.25">25%</option>
       </select>
     </header>
-    <aside id="layers-panel" class="panel">
+    <nav id="dock" aria-label="Alat">
+      <button data-tool="select" title="Pilih" aria-label="Pilih" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-select"/></svg></button>
+      <button data-add="pen" title="Pen tool" aria-label="Pen tool" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg></button>
+      <span class="dock-sep"></span>
+      <button data-add="rect" title="Tambah kotak" aria-label="Tambah kotak"><svg class="icon" aria-hidden="true"><use href="#i-rect"/></svg></button>
+      <button data-add="ellipse" title="Tambah lingkaran" aria-label="Tambah lingkaran"><svg class="icon" aria-hidden="true"><use href="#i-ellipse"/></svg></button>
+      <button data-add="text" title="Tambah teks" aria-label="Tambah teks"><svg class="icon" aria-hidden="true"><use href="#i-text"/></svg></button>
+      <button data-add="image" title="Tambah gambar" aria-label="Tambah gambar"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg></button>
+      <button data-add="svg" title="Impor SVG (path bisa diedit)" aria-label="Impor SVG"><svg class="icon" aria-hidden="true"><use href="#i-svg"/></svg></button>
+      <button data-add="audio" title="Tambah audio" aria-label="Tambah audio"><svg class="icon" aria-hidden="true"><use href="#i-audio"/></svg></button>
+      <button data-add="video" title="Tambah video" aria-label="Tambah video"><svg class="icon" aria-hidden="true"><use href="#i-video"/></svg></button>
+      <button data-add="group" title="Kelompokkan ke grup" aria-label="Kelompokkan ke grup"><svg class="icon" aria-hidden="true"><use href="#i-group"/></svg></button>
+      <span class="dock-sep"></span>
+      <button data-action="split" title="Potong di playhead" aria-label="Potong di playhead"><svg class="icon" aria-hidden="true"><use href="#i-split"/></svg></button>
+      <button data-action="trim-start" title="Potong awal sampai playhead" aria-label="Potong awal sampai playhead"><svg class="icon" aria-hidden="true"><use href="#i-trim-start"/></svg></button>
+      <button data-action="trim-end" title="Potong akhir dari playhead" aria-label="Potong akhir dari playhead"><svg class="icon" aria-hidden="true"><use href="#i-trim-end"/></svg></button>
+      <button data-action="ungroup" title="Lepas dari grup" aria-label="Lepas dari grup"><svg class="icon" aria-hidden="true"><use href="#i-ungroup"/></svg></button>
+      <button data-action="delete" title="Hapus layer" aria-label="Hapus layer"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
+    </nav>
+    <input id="image-input" type="file" accept="image/*" hidden>
+    <input id="audio-input" type="file" accept="audio/*" hidden>
+    <input id="video-input" type="file" accept="video/*" hidden>
+    <input id="svg-input" type="file" accept=".svg,image/svg+xml" hidden>
+    <aside id="keys-panel" class="panel">
       <button class="sheet-handle" aria-label="Tutup panel"></button>
-      <h2>Layer</h2>
-      <div id="add-buttons">
-        <button data-add="rect">+ Kotak</button>
-        <button data-add="ellipse">+ Lingkaran</button>
-        <button data-add="text">+ Teks</button>
-        <button data-add="image">+ Gambar</button>
-        <button data-add="audio">+ Audio</button>
-        <button data-add="video">+ Video</button>
-        <button data-add="svg">+ SVG</button>
-        <button data-add="group">+ Grup</button>
-        <button data-add="pen">✒ Pen tool</button>
-      </div>
-      <input id="image-input" type="file" accept="image/*" hidden>
-      <input id="audio-input" type="file" accept="audio/*" hidden>
-      <input id="video-input" type="file" accept="video/*" hidden>
-      <input id="svg-input" type="file" accept=".svg,image/svg+xml" hidden>
-      <div id="layers-body" class="panel-body"></div>
+      <h2>Keyframe</h2>
+      <div id="keys-body" class="panel-body"></div>
     </aside>
     <main id="stage">
       <canvas id="canvas"></canvas>
       <canvas id="overlay"></canvas>
       <div id="pen-bar" hidden>
-        <button data-pen="done">✓ Selesai</button>
-        <button data-pen="close">Tutup</button>
-        <button data-pen="smooth">Halus</button>
-        <button data-pen="corner">Sudut</button>
-        <button data-pen="split">Pisah gagang</button>
-        <button data-pen="delete">Hapus titik</button>
-        <button data-pen="reverse">Balik arah</button>
-        <button data-pen="snap" aria-pressed="false">45°</button>
-        <button data-pen="keyframe" title="Keyframe bentuk path">◇ Key</button>
+        <button data-pen="done" title="Selesai" aria-label="Selesai"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+        <button data-pen="new" title="Mulai path baru" aria-label="Mulai path baru"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+        <button data-pen="close" title="Tutup path" aria-label="Tutup path" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-close-path"/></svg></button>
+        <button data-pen="link" title="Gagang barengan" aria-label="Gagang barengan"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg></button>
+        <button data-pen="corner" title="Titik sudut" aria-label="Titik sudut"><svg class="icon" aria-hidden="true"><use href="#i-corner"/></svg></button>
+        <button data-pen="delete" title="Hapus titik" aria-label="Hapus titik"><svg class="icon" aria-hidden="true"><use href="#i-delete-point"/></svg></button>
+        <button data-pen="reverse" title="Balik arah" aria-label="Balik arah"><svg class="icon" aria-hidden="true"><use href="#i-reverse"/></svg></button>
+        <button data-pen="snap" title="Kunci sudut 45°" aria-label="Kunci sudut 45°" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-angle"/></svg></button>
+        <button data-pen="keyframe" title="Keyframe bentuk path" aria-label="Keyframe bentuk path"><svg class="icon" aria-hidden="true"><use href="#i-keyframe"/></svg></button>
       </div>
     </main>
     <aside id="props-panel" class="panel">
@@ -69,10 +111,25 @@
       <div id="timeline-body" class="panel-body"></div>
     </section>
     <nav id="toolbar">
-      <button data-sheet="layers-panel" aria-expanded="false">Layer</button>
+      <button data-sheet="keys-panel" aria-expanded="false">Keyframe</button>
       <button data-sheet="props-panel" aria-expanded="false">Properti</button>
     </nav>
   </div>
+  <dialog id="export-dialog" aria-label="Ekspor video">
+    <header>
+      <h2>Ekspor video</h2>
+      <button id="close-export" aria-label="Tutup">✕</button>
+    </header>
+    <label class="field"><span>Rasio</span><select id="export-ratio"></select></label>
+    <label class="field"><span>Resolusi</span><select id="export-size"></select></label>
+    <p id="export-info"></p>
+    <progress id="export-progress" max="1" value="0" hidden></progress>
+    <p id="export-message" role="status"></p>
+    <div class="dialog-actions">
+      <button id="export-start">Mulai ekspor</button>
+      <a id="export-save" role="button" hidden>Simpan WebM</a>
+    </div>
+  </dialog>
   <dialog id="projects-dialog" aria-label="Daftar proyek">
     <header>
       <h2>Proyek</h2>

@@ -6,6 +6,7 @@ let context;
 let active = [];
 let session = 0;
 let wasPlaying = false;
+let capture = null;
 let lastTime = 0;
 
 const audioContext = () => context ??= new AudioContext();
@@ -76,7 +77,7 @@ function playClip(ctx, buffer, layer, at) {
   for (const u of [content.fadeIn, length - content.fadeOut, length]) {
     if (u > from) gain.gain.linearRampToValueAtTime(gainAt(params, u), when + u - from);
   }
-  source.connect(gain).connect(ctx.destination);
+  source.connect(gain).connect(capture ?? ctx.destination);
   source.start(when, sourceOffset + from, length - from);
   active.push({ source, gain });
 }
@@ -107,6 +108,16 @@ function sync() {
   }
   wasPlaying = playing;
   lastTime = time;
+}
+
+// Saat ekspor, suara diarahkan ke rekaman (bukan speaker) agar hasilnya persis sama dan senyap.
+export function startCapture() {
+  capture = audioContext().createMediaStreamDestination();
+  return capture.stream;
+}
+
+export function stopCapture() {
+  capture = null;
 }
 
 export function initAudio() {

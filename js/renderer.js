@@ -10,6 +10,7 @@ const ROTATE_HANDLE_DISTANCE = 36;
 const LINE_HEIGHT = 1.2;
 const images = new Map();
 const videos = new Map();
+let stageEnabled = true;
 const measureContext = document.createElement('canvas').getContext('2d');
 let view = { x: 0, y: 0, fit: 1 };
 let requestDraw = () => {};
@@ -231,6 +232,58 @@ function videoFrame(layer) {
   return element && element.readyState >= 2 && videoTime(layer, getTime()) !== null ? element : null;
 }
 
+function paintProject(context, project) {
+  context.fillStyle = project.background ?? '#ffffff';
+  context.fillRect(0, 0, project.width, project.height);
+  drawLayers(context, null);
+}
+
+// Gambar satu frame proyek ke kanvas lain (ekspor); proyek dipas ke tengah, sisa diisi warna latar.
+export function renderFrame(context, width, height) {
+  const project = getProject();
+  syncVideos();
+  const scale = Math.min(width / project.width, height / project.height);
+  context.save();
+  context.fillStyle = project.background ?? '#ffffff';
+  context.fillRect(0, 0, width, height);
+  context.translate((width - project.width * scale) / 2, (height - project.height * scale) / 2);
+  context.scale(scale, scale);
+  context.beginPath();
+  context.rect(0, 0, project.width, project.height);
+  context.clip();
+  paintProject(context, project);
+  context.restore();
+}
+
+// Kanvas panggung dimatikan selama ekspor agar tidak menggambar dua kali.
+export function setStageEnabled(enabled) {
+  stageEnabled = enabled;
+  requestDraw();
+}
+
+// Tunggu gambar dan video siap sebelum merekam.
+export function preloadMedia() {
+  const { layers } = getProject();
+  const waits = layers.flatMap(layer => {
+    if (layer.type === 'image') {
+      const image = getImage(layer.content.src);
+      return image.complete ? [] : [new Promise(resolve => {
+        image.addEventListener('load', resolve, { once: true });
+        image.addEventListener('error', resolve, { once: true });
+      })];
+    }
+    if (layer.type === 'video') {
+      const { element } = videoFor(layer);
+      return element.readyState >= 2 ? [] : [new Promise(resolve => {
+        element.addEventListener('loadeddata', resolve, { once: true });
+        setTimeout(resolve, 10000);
+      })];
+    }
+    return [];
+  });
+  return Promise.all(waits);
+}
+
 function drawLayers(context, parentId) {
   for (const layer of getChildren(parentId)) {
     if (layer.visible && layer.type !== 'audio' && isActive(layer)) drawLayer(context, layer);
@@ -372,8 +425,11 @@ function drawPen(context, layer) {
     }
   }
   // Titik pertama path terbuka dibuat lebih besar sebagai target penutup.
-  points.forEach((point, index) =>
-    dot(at(point), !closed && index === 0 ? 7 : 5, index === selected, true));
+  // Kotak = gagang terpisah; bulat = tanpa gagang atau gagang barengan.
+  points.forEach((point, index) => {
+    const hasHandles = Boolean(point.inX || point.inY || point.outX || point.outY);
+    dot(at(point), !closed && index === 0 ? 7 : 5, index === selected, hasHandles && !point.smooth);
+  });
 }
 
 export function initRenderer(canvas, overlay) {
@@ -406,31 +462,38 @@ export function initRenderer(canvas, overlay) {
 
   function draw() {
     frame = 0;
+    if (!stageEnabled) return;
     const project = getProject();
     if (!computeView()) return;
     syncVideos();
     const { fit } = view;
-    Object.assign(canvas.style, {
-      left: `${view.x}px`, top: `${view.y}px`,
-      width: `${project.width * fit}px`, height: `${project.height * fit}px`
-    });
-
-    // Skala pratinjau = resolusi render, ukuran tampilan tetap.
-    const scale = getPreviewScale();
-    resize(canvas, Math.round(project.width * scale), Math.round(project.height * scale));
-    context.setTransform(scale, 0, 0, scale, 0, 0);
-    context.fillStyle = project.background ?? '#ffffff';
-    context.fillRect(0, 0, project.width, project.height);
-    drawLayers(context, null);
-
+    // Kanvas seukuran panggung dan hanya menggambar bagian yang terlihat, jadi tetap tajam pada zoom tinggi.
+    // Skala pratinjau = resolusi render (100/50/25%), ukuran tampilan tetap.
     const pixelRatio = window.devicePixelRatio || 1;
+    const quality = getPreviewScale() * pixelRatio;
+    Object.assign(canvas.style, { left: '0px', top: '0px', width: `${stage.clientWidth}px`, height: `${stage.clientHeight}px` });
+    resize(canvas, Math.max(1, Math.round(stage.clientWidth * quality)), Math.max(1, Math.round(stage.clientHeight * quality)));
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.setTransform(quality * fit, 0, 0, quality * fit, quality * view.x, quality * view.y);
+    context.save();
+    context.beginPath();
+    context.rect(0, 0, project.width, project.height);
+    context.clip();
+    paintProject(context, project);
+    context.restore();
+    context.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    context.lineWidth = 1 / (quality * fit);
+    context.strokeRect(0, 0, project.width, project.height);
+
     resize(overlay, Math.round(stage.clientWidth * pixelRatio), Math.round(stage.clientHeight * pixelRatio));
     overlayContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
     overlayContext.clearRect(0, 0, stage.clientWidth, stage.clientHeight);
     const selected = getSelectedLayer();
     if (!selected?.visible || selected.type === 'audio' || !isLive(selected)) return;
-    if (getTool() !== 'pen') drawSelection(overlayContext, selected);
-    else if (isPath(selected)) drawPen(overlayContext, selected);
+    // Path terpilih menampilkan titik dan gagangnya (tanpa kotak ukuran); layer lain memakai kotak ukuran.
+    if (isPath(selected)) drawPen(overlayContext, selected);
+    else if (getTool() !== 'pen') drawSelection(overlayContext, selected);
   }
 
   requestDraw = () => { frame ||= requestAnimationFrame(draw); };

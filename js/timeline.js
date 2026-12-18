@@ -1,7 +1,7 @@
 import {
   subscribe, getProject, getSelectedLayer, getTime, isPlaying, findKeyframe,
-  setTime, setPlaying, selectLayer, toggleKeyframes, moveKeyframes, getLayerTree, getSpan, computeSpan, applySpan,
-  splitLayer, isMedia, ANIMATABLE
+  setTime, setPlaying, selectLayer, toggleKeyframes, moveKeyframes, getLayerTree, getKeyframeTimes, moveLayerTo, getSpan, computeSpan, applySpan,
+  isMedia, ANIMATABLE
 } from './state.js';
 import { getPeaks, gainAt } from './audio.js';
 
@@ -17,12 +17,6 @@ function createElement(tag, properties = {}, ...children) {
 }
 
 const percent = time => `${time / getProject().duration * 100}%`;
-
-function keyTimes(layer) {
-  const { duration } = getProject();
-  const times = Object.values(layer.keyframes).flatMap(frames => frames.map(frame => frame.t));
-  return [...new Set(times)].filter(time => time <= duration).sort((a, b) => a - b);
-}
 
 // Kunci tanpa data URL (bisa berukuran megabita) supaya render tidak lambat.
 const barKey = layer => {
@@ -73,10 +67,9 @@ export function initTimeline(container) {
   const playButton = createElement('button', { className: 'tl-play' });
   const timeLabel = createElement('span', { className: 'tl-time' });
   const keyButton = createElement('button', { className: 'tl-key' });
-  const splitButton = createElement('button', { className: 'tl-split', textContent: '✂', title: 'Potong layer terpilih di playhead', ariaLabel: 'Potong layer di playhead' });
   const content = createElement('div', { className: 'tl-content' });
   container.replaceChildren(
-    createElement('div', { className: 'tl-controls' }, toStart, playButton, timeLabel, keyButton, splitButton),
+    createElement('div', { className: 'tl-controls' }, toStart, playButton, timeLabel, keyButton),
     createElement('div', { className: 'tl-scroll' }, content)
   );
 
@@ -159,6 +152,65 @@ export function initTimeline(container) {
     bar.addEventListener('pointercancel', onEnd);
   }
 
+  // Seret ikon ⋮⋮ pada nama layer: ke atas/bawah = ubah urutan; ke tengah baris grup = masuk grup.
+  function startLayerDrag(event, grip, entries, dragged) {
+    if (event.button !== 0) return;
+    const source = entries.find(item => item.layer === dragged).row;
+    const scroller = content.parentElement;
+    const { layers } = getProject();
+    let drop = null;
+    source.classList.add('dragging');
+    grip.setPointerCapture(event.pointerId);
+
+    const clear = () => {
+      for (const { row } of entries) row.classList.remove('drop-above', 'drop-below', 'drop-into');
+    };
+    // Layer yang sama atau turunannya tidak boleh jadi tujuan.
+    const insideDragged = layer => {
+      for (let current = layer, guard = 0; current && guard < 50; guard++) {
+        if (current === dragged) return true;
+        current = layers.find(item => item.id === current.parentId);
+      }
+      return false;
+    };
+    const onMove = move => {
+      if (move.pointerId !== event.pointerId) return;
+      const box = scroller.getBoundingClientRect();
+      if (move.clientY < box.top + 28) scroller.scrollTop -= 10;
+      else if (move.clientY > box.bottom - 28) scroller.scrollTop += 10;
+      clear();
+      drop = null;
+      const entry = entries.find(({ row }) => {
+        const rect = row.getBoundingClientRect();
+        return move.clientY >= rect.top && move.clientY < rect.bottom;
+      });
+      if (!entry || insideDragged(entry.layer)) return;
+      const rect = entry.row.getBoundingClientRect();
+      const fraction = (move.clientY - rect.top) / rect.height;
+      const where = entry.layer.type === 'group' && fraction > 0.25 && fraction < 0.75
+        ? 'into' : (fraction < 0.5 ? 'above' : 'below');
+      entry.row.classList.add(`drop-${where}`);
+      drop = { target: entry.layer, where };
+    };
+    const onEnd = end => {
+      if (end.pointerId !== event.pointerId) return;
+      grip.removeEventListener('pointermove', onMove);
+      grip.removeEventListener('pointerup', onEnd);
+      grip.removeEventListener('pointercancel', onEnd);
+      source.classList.remove('dragging');
+      clear();
+      if (end.type === 'pointerup' && drop) {
+        const error = moveLayerTo(dragged.id, drop.target.id, drop.where);
+        if (error) alert(error);
+      } else {
+        selectLayer(dragged.id);
+      }
+    };
+    grip.addEventListener('pointermove', onMove);
+    grip.addEventListener('pointerup', onEnd);
+    grip.addEventListener('pointercancel', onEnd);
+  }
+
   let rulerLane;
   let frameRequest = 0;
   let clockStart = 0;
@@ -184,7 +236,7 @@ export function initTimeline(container) {
   function buildRows() {
     const { layers, duration } = getProject();
     const selectedId = getSelectedLayer()?.id;
-    const key = JSON.stringify([duration, selectedId, layers.map(layer => [layer.id, layer.name, layer.parentId, keyTimes(layer), barKey(layer)])]);
+    const key = JSON.stringify([duration, selectedId, layers.map(layer => [layer.id, layer.name, layer.parentId, getKeyframeTimes(layer), barKey(layer)])]);
     if (key === rowsKey) return;
     rowsKey = key;
 
@@ -198,15 +250,20 @@ export function initTimeline(container) {
     const ruler = createElement('div', { className: 'tl-row tl-ruler' },
       createElement('span', { className: 'tl-name' }), rulerLane);
 
+    const entries = [];
     const rows = getLayerTree().map(({ layer, depth }) => {
+      const grip = createElement('button', { className: 'tl-grip', title: 'Seret untuk mengubah urutan atau memasukkan ke grup', ariaLabel: 'Seret layer' });
+      grip.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-grip"/></svg>';
+      grip.addEventListener('pointerdown', event => startLayerDrag(event, grip, entries, layer));
       const name = createElement('button', { className: 'tl-name', textContent: `${layer.type === 'group' ? '▣ ' : ''}${layer.name}` });
-      name.style.paddingLeft = `${8 + depth * 12}px`;
+      name.style.paddingLeft = `${4 + depth * 12}px`;
       name.addEventListener('click', () => selectLayer(layer.id));
+      const label = createElement('div', { className: 'tl-label' }, grip, name);
       const lane = createElement('div', { className: 'tl-lane' });
       const bar = buildBar(layer);
       bar.addEventListener('pointerdown', event => startBarDrag(event, bar, layer));
       lane.append(bar);
-      for (const time of keyTimes(layer)) {
+      for (const time of getKeyframeTimes(layer)) {
         const label = `Keyframe ${time.toFixed(2)} dtk`;
         const diamond = createElement('button', { className: 'tl-diamond', title: label, ariaLabel: label });
         diamond.style.left = percent(time);
@@ -219,7 +276,8 @@ export function initTimeline(container) {
         });
         lane.append(diamond);
       }
-      const row = createElement('div', { className: 'tl-row' }, name, lane);
+      const row = createElement('div', { className: 'tl-row' }, label, lane);
+      entries.push({ row, layer });
       row.classList.toggle('selected', layer.id === selectedId);
       return row;
     });
@@ -237,7 +295,6 @@ export function initTimeline(container) {
     timeLabel.textContent = `${getTime().toFixed(2)} / ${duration.toFixed(2)} s`;
     playButton.textContent = isPlaying() ? '❚❚' : '▶';
     playButton.ariaLabel = playButton.title = isPlaying() ? 'Jeda' : 'Putar';
-    splitButton.disabled = !layer || layer.type === 'group';
     keyButton.disabled = !layer;
     keyButton.textContent = keyed ? '◆ Hapus' : '◇ Keyframe';
     keyButton.title = keyed ? 'Hapus keyframe di waktu ini' : 'Tambah keyframe di waktu ini';
@@ -249,11 +306,6 @@ export function initTimeline(container) {
     setTime(0);
   });
   playButton.addEventListener('click', () => setPlaying(!isPlaying()));
-  splitButton.addEventListener('click', () => {
-    setPlaying(false);
-    const error = splitLayer(getSelectedLayer().id);
-    if (error) alert(error);
-  });
   keyButton.addEventListener('click', () => {
     setPlaying(false);
     toggleKeyframes(getSelectedLayer().id, ANIMATABLE);
